@@ -1,5 +1,5 @@
 //! 键盘、粘贴和滚轮到终端字节／行数的转换。纯函数，不持有窗口或会话状态。
-use gpui::Keystroke;
+use gpui_kit::Keystroke;
 
 /// 把一次按键编码为写入 PTY 的字节；无法表示的组合返回 `None`。
 pub fn key_bytes(key: &Keystroke, application_cursor: bool) -> Option<Vec<u8>> {
@@ -18,6 +18,29 @@ pub fn key_bytes(key: &Keystroke, application_cursor: bool) -> Option<Vec<u8>> {
         };
         return Some(vec![byte]);
     }
+    // macOS 习惯：Cmd+←／→ 到行首行尾，Cmd+退格删到行首；Option+←／→ 按词移动，
+    // Option+退格／Delete 按词删除。其余 Option 组合保留系统的特殊字符输入。
+    if key.modifiers.platform {
+        let line: &[u8] = match key.key.as_str() {
+            "left" => b"\x01",
+            "right" => b"\x05",
+            "backspace" => b"\x15",
+            _ => return None,
+        };
+        return Some(line.to_vec());
+    }
+    if key.modifiers.alt {
+        let word: Option<&[u8]> = match key.key.as_str() {
+            "left" => Some(b"\x1bb"),
+            "right" => Some(b"\x1bf"),
+            "backspace" => Some(b"\x1b\x7f"),
+            "delete" => Some(b"\x1bd"),
+            _ => None,
+        };
+        if let Some(word) = word {
+            return Some(word.to_vec());
+        }
+    }
     let cursor = |normal: &'static [u8], application: &'static [u8]| {
         if application_cursor {
             application
@@ -28,7 +51,10 @@ pub fn key_bytes(key: &Keystroke, application_cursor: bool) -> Option<Vec<u8>> {
     let special: &[u8] = match key.key.as_str() {
         "enter" => b"\r",
         "backspace" => b"\x7f",
+        "tab" if key.modifiers.shift => b"\x1b[Z",
         "tab" => b"\t",
+        "pageup" => b"\x1b[5~",
+        "pagedown" => b"\x1b[6~",
         "escape" => b"\x1b",
         "space" => b" ",
         "delete" => b"\x1b[3~",
@@ -66,6 +92,18 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// 全屏程序（less、man、vim 等）没有回看历史：滚轮按行转成方向键，
+/// 正数表示向上滚。
+pub fn wheel_bytes(lines: i32, application_cursor: bool) -> Vec<u8> {
+    let key: &[u8] = match (lines > 0, application_cursor) {
+        (true, false) => b"\x1b[A",
+        (true, true) => b"\x1bOA",
+        (false, false) => b"\x1b[B",
+        (false, true) => b"\x1bOB",
+    };
+    key.repeat(lines.unsigned_abs() as usize)
+}
+
 /// 触控板的小位移累计到完整行；反向滚动立即丢弃旧方向的余量。
 pub fn scroll_lines(delta: f32, remainder: &mut f32) -> i32 {
     if delta != 0.0 && delta.signum() != remainder.signum() {
@@ -81,13 +119,13 @@ pub fn scroll_lines(delta: f32, remainder: &mut f32) -> i32 {
 mod tests {
     use super::*;
 
-    fn keystroke(source: &str) -> Keystroke {
+    fn keystroke(source: &'static str) -> Keystroke {
         Keystroke::parse(source).unwrap()
     }
 
     #[test]
     fn wheel_lines_and_small_trackpad_deltas_scroll_in_both_directions() {
-        use gpui::{ScrollDelta, point, px};
+        use gpui_kit::{ScrollDelta, point, px};
         const LINE_HEIGHT: f32 = 22.0;
         let mut remainder = 0.0;
         for (event, expected) in [
@@ -150,8 +188,52 @@ mod tests {
         assert_eq!(key_bytes(&keystroke("up"), true), Some(b"\x1bOA".to_vec()));
         assert_eq!(key_bytes(&keystroke("backspace"), false), Some(vec![0x7f]));
         assert_eq!(
+            key_bytes(&keystroke("shift-tab"), false),
+            Some(b"\x1b[Z".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&keystroke("pageup"), false),
+            Some(b"\x1b[5~".to_vec())
+        );
+        assert_eq!(
             key_bytes(&keystroke("delete"), false),
             Some(b"\x1b[3~".to_vec())
         );
+    }
+
+    #[test]
+    fn mac_line_and_word_shortcuts_map_to_readline_sequences() {
+        assert_eq!(key_bytes(&keystroke("cmd-left"), false), Some(vec![1]));
+        assert_eq!(key_bytes(&keystroke("cmd-right"), false), Some(vec![5]));
+        assert_eq!(
+            key_bytes(&keystroke("cmd-backspace"), false),
+            Some(vec![0x15])
+        );
+        assert_eq!(key_bytes(&keystroke("cmd-t"), false), None);
+        assert_eq!(
+            key_bytes(&keystroke("alt-left"), true),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&keystroke("alt-right"), false),
+            Some(b"\x1bf".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&keystroke("alt-backspace"), false),
+            Some(b"\x1b\x7f".to_vec())
+        );
+        // 其余 Option 组合仍输入系统给出的字符。
+        assert_eq!(
+            key_bytes(&keystroke("alt-e->é"), false),
+            Some("é".as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn wheel_in_full_screen_programs_becomes_cursor_keys() {
+        assert_eq!(wheel_bytes(2, false), b"\x1b[A\x1b[A");
+        assert_eq!(wheel_bytes(-1, false), b"\x1b[B");
+        assert_eq!(wheel_bytes(1, true), b"\x1bOA");
+        assert_eq!(wheel_bytes(-2, true), b"\x1bOB\x1bOB");
     }
 }

@@ -142,79 +142,35 @@ mod tests {
 }
 
 // 单窗口的持续 PTY；阻塞读写和进程回收均在后台线程。
-use crate::shell_control::{ControlEvent, ReadyRequest};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
 
 pub enum Event {
     Started { shell: String, pid: Option<u32> },
     Output(Vec<u8>),
-    ShellControl(ControlEvent),
     Exited(String),
     Failed(String),
 }
 
 enum Command {
     Write(Vec<u8>),
-    Submit {
-        bytes: Vec<u8>,
-        size: screen::GridSize,
-    },
     Resize(screen::GridSize),
-    Check(ReadyRequest),
+    /// 读取线程遇到 EOF 或错误：shell 多半已退出，尽快回收。
+    ReaderClosed,
     Shutdown,
 }
 
+/// 写入与尺寸变化共用一个有序队列，保证 shell 按发出的顺序看到它们。
 #[derive(Clone)]
-pub struct Input(Arc<Mutex<InputQueue>>);
-
-struct InputQueue {
-    sender: Sender<Command>,
-    generation: u64,
-}
+pub struct Input(Sender<Command>);
 
 impl Input {
     pub fn write(&self, bytes: &[u8]) -> anyhow::Result<()> {
-        let mut queue = self.0.lock().unwrap();
-        queue.sender.send(Command::Write(bytes.to_vec()))?;
-        queue.generation += 1;
+        self.0.send(Command::Write(bytes.to_vec()))?;
         Ok(())
     }
 
-    pub fn generation(&self) -> u64 {
-        self.0.lock().unwrap().generation
-    }
-
-    /// 收起命令框后的 PTY 尺寸必须先于命令生效；检查代次和入队在同一把锁内。
-    pub fn submit(
-        &self,
-        expected: Option<u64>,
-        size: screen::GridSize,
-        bytes: &[u8],
-    ) -> anyhow::Result<bool> {
-        let mut queue = self.0.lock().unwrap();
-        if expected.is_some_and(|generation| generation != queue.generation) {
-            return Ok(false);
-        }
-        queue.sender.send(Command::Submit {
-            bytes: bytes.to_vec(),
-            size,
-        })?;
-        queue.generation += 1;
-        Ok(true)
-    }
-
-    pub fn check_ready(&self, request: ReadyRequest) -> anyhow::Result<bool> {
-        let queue = self.0.lock().unwrap();
-        if queue.generation != request.generation {
-            return Ok(false);
-        }
-        queue.sender.send(Command::Check(request))?;
-        Ok(true)
-    }
-
     pub fn resize(&self, size: screen::GridSize) -> anyhow::Result<()> {
-        self.0.lock().unwrap().sender.send(Command::Resize(size))?;
+        self.0.send(Command::Resize(size))?;
         Ok(())
     }
 }
@@ -227,7 +183,7 @@ pub struct Shutdown {
 
 impl Shutdown {
     pub fn request(&self) {
-        let _ = self.input.0.lock().unwrap().sender.send(Command::Shutdown);
+        let _ = self.input.0.send(Command::Shutdown);
     }
 
     pub async fn wait(&self) {
@@ -255,21 +211,29 @@ impl Session {
     pub fn start_with_size(
         size: screen::GridSize,
     ) -> anyhow::Result<(Self, async_channel::Receiver<Event>)> {
+        Self::start_in(size, launch_directory())
+    }
+
+    /// 在指定目录启动 shell；新会话用它沿用当前会话的目录。
+    pub fn start_in(
+        size: screen::GridSize,
+        directory: std::path::PathBuf,
+    ) -> anyhow::Result<(Self, async_channel::Receiver<Event>)> {
         let (commands, command_rx) = mpsc::channel();
         let (events, event_rx) = async_channel::bounded(64);
         let (done, done_rx) = async_channel::bounded::<()>(1);
+        let reader_commands = commands.clone();
         std::thread::Builder::new()
             .name("pty-session".into())
             .spawn(move || {
-                if let Err(error) = run_session(command_rx, &events, size) {
+                if let Err(error) =
+                    run_session(command_rx, reader_commands, &events, size, directory)
+                {
                     let _ = events.send_blocking(Event::Failed(format!("{error:#}")));
                 }
                 drop(done);
             })?;
-        let input = Input(Arc::new(Mutex::new(InputQueue {
-            sender: commands,
-            generation: 0,
-        })));
+        let input = Input(commands);
         let shutdown = Shutdown {
             input: input.clone(),
             done: done_rx,
@@ -280,29 +244,39 @@ impl Session {
 
 fn run_session(
     commands: mpsc::Receiver<Command>,
+    reader_commands: Sender<Command>,
     events: &async_channel::Sender<Event>,
     size: screen::GridSize,
+    directory: std::path::PathBuf,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     use std::io::{Read, Write};
     use std::time::Duration;
 
-    let pair = native_pty_system().openpty(PtySize {
+    let pty_size = |size: screen::GridSize| PtySize {
         rows: size.rows,
         cols: size.columns,
         pixel_width: 0,
         pixel_height: 0,
-    })?;
+    };
+    let pair = native_pty_system().openpty(pty_size(size))?;
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let mut command = CommandBuilder::new_default_prog();
     command.env_remove("SHELL");
-    command.cwd(launch_directory());
+    // 目录可能已被删除（例如沿用的是上一个会话的目录），此时退回默认起始目录。
+    command.cwd(if directory.is_dir() {
+        directory
+    } else {
+        launch_directory()
+    });
     command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command.env("TERM_PROGRAM", "NextTerminal");
     let shell = command.get_shell();
-    // 生命周期覆盖 shell 启动与退出；错误路径也由 TempDir 自动清理。
-    let mut startup = match crate::zsh_startup::configure(&mut command) {
+    // 临时启动文件的生命周期覆盖 shell 启动与退出；错误路径也由 TempDir 自动清理。
+    let _startup = match crate::zsh_startup::configure(&mut command) {
         Ok(startup) => startup,
         Err(error) => {
             eprintln!("zsh 集成不可用，保持普通终端：{error:#}");
@@ -332,60 +306,33 @@ fn run_session(
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    let _ = output.send_blocking(Event::Failed(format!("PTY 读取失败：{error}")));
-                    break;
-                }
+                // shell 退出后 macOS 的 master 读取返回 EIO，等同 EOF。
+                Err(_) => break,
             }
         }
+        let _ = reader_commands.send(Command::ReaderClosed);
     });
 
+    // 空闲时不轮询：输入、尺寸变化和读取结束都会唤醒这里。慢速兜底检查只针对
+    // 后台进程继续占着终端、shell 已退出却收不到 EOF 的情况。
+    const IDLE_CHECK: Duration = Duration::from_millis(500);
+    const REAP_CHECK: Duration = Duration::from_millis(10);
+    let mut interval = IDLE_CHECK;
     let io_result = (|| -> anyhow::Result<()> {
         loop {
-            match commands.recv_timeout(Duration::from_millis(10)) {
+            match commands.recv_timeout(interval) {
                 Ok(Command::Write(bytes)) => {
                     writer.write_all(&bytes)?;
                     writer.flush()?;
-                }
-                Ok(Command::Submit { bytes, size }) => {
-                    pair.master.resize(PtySize {
-                        rows: size.rows,
-                        cols: size.columns,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    })?;
-                    writer.write_all(&bytes)?;
-                    writer.flush()?;
+                    continue;
                 }
                 Ok(Command::Resize(size)) => {
-                    pair.master.resize(PtySize {
-                        rows: size.rows,
-                        cols: size.columns,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    })?;
+                    pair.master.resize(pty_size(size))?;
+                    continue;
                 }
-                Ok(Command::Check(request)) => {
-                    if !startup
-                        .as_mut()
-                        .is_some_and(|startup| startup.control.check(request))
-                    {
-                        let _ = events.send_blocking(Event::ShellControl(ControlEvent::Checked {
-                            request: request.request,
-                            generation: request.generation,
-                            ready: false,
-                        }));
-                    }
-                }
+                Ok(Command::ReaderClosed) => interval = REAP_CHECK,
                 Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-            if let Some(startup) = &mut startup {
-                for event in startup.control.poll() {
-                    if events.send_blocking(Event::ShellControl(event)).is_err() {
-                        break;
-                    }
-                }
             }
             if child.try_wait()?.is_some() {
                 break;

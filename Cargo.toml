@@ -8,8 +8,6 @@ publish = false
 alacritty_terminal = "=0.26.0"
 anyhow = "1"
 async-channel = "2"
-gpui = "=0.2.2"
+gpui-kit = "=1.0.0"
 portable-pty = "=0.9.0"
 tempfile = "=3.27.0"
-
-unicode-segmentation = "=1.13.3"

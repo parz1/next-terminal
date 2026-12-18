@@ -1,6 +1,6 @@
-//! 界面设计令牌：颜色、字体与尺寸的唯一来源。视图、命令框和网格绘制都从这里取值，
+//! 界面设计令牌：颜色、字体与尺寸的唯一来源。视图和网格绘制都从这里取值，
 //! 不在组件里散落十六进制颜色或像素常量。以后接入设置页或浅色主题时只替换 Theme。
-use gpui::{App, Global, Hsla, Rgba, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, Rgba, rgb, rgba};
 
 /// 终端网格颜色使用 0xRRGGBB，便于纯函数测试；只在绘制时转换为 GPUI 颜色。
 pub type Rgb = u32;
@@ -18,16 +18,14 @@ pub struct Theme {
 pub struct Metrics {
     pub font_size: f32,
     pub line_height: f32,
-    /// 终端网格左右留白；上下留白由标题栏与底部区域负责。
-    pub grid_padding_x: f32,
-    pub grid_padding_y: f32,
+    /// 终端网格四周的留白；顶部留白由标题栏负责。
+    pub padding_x: f32,
+    pub padding_bottom: f32,
     pub title_height: f32,
     /// macOS 透明标题栏左侧为红绿灯按钮预留的宽度。
-    pub title_inset_left: f32,
-    pub status_height: f32,
-    pub composer_height: f32,
-    pub composer_margin: f32,
-    pub radius: f32,
+    pub title_inset: f32,
+    /// 会话侧栏的宽度；只有一个会话时侧栏不出现。
+    pub sidebar_width: f32,
     pub ui_text: f32,
     pub ui_small: f32,
 }
@@ -36,19 +34,17 @@ pub struct Metrics {
 pub struct Colors {
     pub background: Rgb,
     pub foreground: Rgb,
-    pub surface: Rgb,
+    /// 浮层（尺寸提示、回看位置、输入法组字）的底色。
     pub surface_raised: Rgb,
     pub border: Rgb,
-    pub border_strong: Rgb,
-    pub text: Rgb,
     pub text_muted: Rgb,
     pub text_faint: Rgb,
-    pub accent: Rgb,
     pub selection: Rgb,
     pub cursor: Rgb,
     pub cursor_text: Rgb,
+    /// 会话状态色：运行中、成功结束、失败。
+    pub accent: Rgb,
     pub success: Rgb,
-    pub warning: Rgb,
     pub danger: Rgb,
 }
 
@@ -59,51 +55,44 @@ impl Theme {
         cx.global::<Theme>()
     }
 
-    /// 暖石墨深色主题。琥珀色强调沿用项目原有识别色，其余颜色降低饱和度，
-    /// 让终端输出而不是界面边框成为视觉重心。
-    pub fn graphite() -> Self {
+    /// 默认深色主题：接近中性的冷黑底色，界面本身不使用强调色，
+    /// 颜色只来自终端输出。
+    pub fn ink() -> Self {
         Self {
             mono_family: MONO_FAMILY,
             ui_family: UI_FAMILY,
             metrics: Metrics {
-                font_size: 14.0,
-                line_height: 20.0,
-                grid_padding_x: 14.0,
-                grid_padding_y: 6.0,
-                title_height: 34.0,
-                title_inset_left: if cfg!(target_os = "macos") {
-                    76.0
+                font_size: 13.0,
+                line_height: 18.0,
+                padding_x: 12.0,
+                padding_bottom: 10.0,
+                title_height: 38.0,
+                title_inset: if cfg!(target_os = "macos") {
+                    78.0
                 } else {
-                    14.0
+                    12.0
                 },
-                status_height: 26.0,
-                composer_height: 78.0,
-                composer_margin: 10.0,
-                radius: 10.0,
+                sidebar_width: 208.0,
                 ui_text: 12.5,
                 ui_small: 11.0,
             },
             colors: Colors {
-                background: 0x1b1a19,
-                foreground: 0xe2ded6,
-                surface: 0x242321,
-                surface_raised: 0x2d2b28,
-                border: 0x302e2b,
-                border_strong: 0x46433d,
-                text: 0xe2ded6,
-                text_muted: 0x9a958b,
-                text_faint: 0x6e6a62,
-                accent: 0xe6b75d,
-                selection: 0x3a4a5d,
-                cursor: 0xe6b75d,
-                cursor_text: 0x1b1a19,
-                success: 0x98bf7a,
-                warning: 0xe6b75d,
-                danger: 0xe06c62,
+                background: 0x121317,
+                foreground: 0xd5d8df,
+                surface_raised: 0x24262e,
+                border: 0x2c2f39,
+                text_muted: 0x8b90a0,
+                text_faint: 0x5a5f6e,
+                selection: 0x2c3b58,
+                cursor: 0xd5d8df,
+                cursor_text: 0x121317,
+                accent: 0x7da8f4,
+                success: 0x97cf7d,
+                danger: 0xe8697a,
             },
             ansi: [
-                0x2b2927, 0xe06c62, 0x98bf7a, 0xe6b75d, 0x6fa3d8, 0xc58fcf, 0x6cbfb6, 0xcfcac0,
-                0x6e6a62, 0xf08a80, 0xb3d696, 0xf2cd86, 0x95bdea, 0xdaade1, 0x90d6cd, 0xf5f2eb,
+                0x23252d, 0xe8697a, 0x97cf7d, 0xe5c384, 0x7da8f4, 0xb79bf0, 0x6cc5d6, 0xc3c7d1,
+                0x555a69, 0xf48b99, 0xb2e09a, 0xf1d7a2, 0xa1c1fa, 0xcdb7f7, 0x95dbe7, 0xf1f3f7,
             ],
         }
     }
@@ -134,7 +123,7 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::graphite()
+        Self::ink()
     }
 }
 
@@ -163,7 +152,7 @@ pub fn color(value: Rgb) -> Hsla {
     rgb(value).into()
 }
 
-/// 半透明强调色，例如命令框聚焦描边和按钮底色。
+/// 半透明颜色，例如浮层底色和滚动条。
 pub fn tint(value: Rgb, alpha: f32) -> Rgba {
     rgba(value << 8 | (alpha.clamp(0.0, 1.0) * 255.0).round() as u32)
 }
@@ -174,7 +163,7 @@ mod tests {
 
     #[test]
     fn palette_covers_named_and_cube_indices() {
-        let theme = Theme::graphite();
+        let theme = Theme::ink();
         assert_eq!(theme.indexed(1), theme.ansi[1]);
         assert_eq!(theme.indexed(16), 0x000000);
         assert_eq!(theme.indexed(231), 0xffffff);

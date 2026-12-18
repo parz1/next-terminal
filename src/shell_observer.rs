@@ -1,4 +1,5 @@
-//! 被动观察 OSC 133 和本项目的 ZLE 通知；输出可由前台程序伪造，不作为输入授权。
+//! 被动观察 shell 集成发出的 OSC 133（命令生命周期）和 OSC 7（当前目录）。
+//! 前台程序也能输出这些序列，因此只用于展示。
 use alacritty_terminal::vte::{Parser, Perform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6,43 +7,43 @@ pub enum ShellMark {
     PromptStarted,
     CommandStarted,
     CommandFinished(Option<u8>),
-    Editing { continuation: bool, empty: bool },
-    EditorFinished,
-    OtherEditor,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShellState {
+    /// 没有集成的 shell，或尚未收到任何通知。
     #[default]
     Unknown,
-    PromptDrawing,
-    Editing {
-        continuation: bool,
-        empty: bool,
-    },
-    EditorInactive,
+    Prompt,
     Running,
-    Finished(Option<u8>),
-    OtherEditor,
 }
 
 #[derive(Default)]
 pub struct ShellObserver {
     parser: Parser,
     state: ShellState,
+    last_status: Option<u8>,
     cwd: Option<String>,
+    command: Option<String>,
 }
 
 impl ShellObserver {
     pub fn advance(&mut self, bytes: &[u8], mut on_mark: impl FnMut(ShellMark)) {
-        struct Marks<'a, F>(&'a mut ShellState, &'a mut Option<String>, F);
+        struct Marks<'a, F>(&'a mut ShellObserver, F);
         impl<F: FnMut(ShellMark)> Perform for Marks<'_, F> {
             fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
-                // OSC 7 只更新显示用的当前目录；VTE 按分号切分参数，这里拼回原值。
+                // VTE 按分号切分参数，这里拼回 OSC 7 的原值。
                 if let [b"7", rest @ ..] = params {
                     if let Some(path) = parse_osc7(&rest.join(&b';')) {
-                        *self.1 = Some(path);
+                        self.0.cwd = Some(path);
                     }
+                    return;
+                }
+                // 集成脚本在命令开始前报告命令文字；只用于会话列表显示。
+                if let [b"777", b"next-terminal", b"cmd", text] = params {
+                    self.0.command = percent_decode(text)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .filter(|text| !text.trim().is_empty());
                     return;
                 }
                 let mark = match params {
@@ -55,47 +56,26 @@ impl ShellObserver {
                         };
                         ShellMark::CommandFinished(Some(code))
                     }
-                    [
-                        b"777",
-                        b"next-terminal",
-                        b"zle",
-                        b"1",
-                        context @ (b"start" | b"cont"),
-                        empty @ (b"0" | b"1"),
-                    ] => ShellMark::Editing {
-                        continuation: *context == b"cont",
-                        empty: *empty == b"1",
-                    },
-                    [b"777", b"next-terminal", b"zle", b"1", b"inactive"] => {
-                        ShellMark::EditorFinished
-                    }
-                    [b"777", b"next-terminal", b"zle", b"1", b"other"] => ShellMark::OtherEditor,
                     _ => return,
                 };
-                *self.0 = match mark {
-                    ShellMark::PromptStarted => ShellState::PromptDrawing,
-                    ShellMark::CommandStarted => ShellState::Running,
-                    ShellMark::CommandFinished(code) => ShellState::Finished(code),
-                    ShellMark::Editing {
-                        continuation,
-                        empty,
-                    } => ShellState::Editing {
-                        continuation,
-                        empty,
-                    },
-                    ShellMark::EditorFinished => ShellState::EditorInactive,
-                    ShellMark::OtherEditor => ShellState::OtherEditor,
-                };
-                (self.2)(mark);
+                match mark {
+                    ShellMark::PromptStarted => {
+                        self.0.state = ShellState::Prompt;
+                        self.0.command = None;
+                    }
+                    ShellMark::CommandStarted => self.0.state = ShellState::Running,
+                    ShellMark::CommandFinished(code) => self.0.last_status = code,
+                }
+                (self.1)(mark);
             }
         }
-        self.parser.advance(
-            &mut Marks(&mut self.state, &mut self.cwd, &mut on_mark),
-            bytes,
-        );
+        // 解析器在借用期间移出，结束后放回，保留跨块的未完成序列。
+        let mut parser = std::mem::take(&mut self.parser);
+        parser.advance(&mut Marks(self, &mut on_mark), bytes);
+        self.parser = parser;
     }
 
-    /// shell 最近一次通过 OSC 7 报告的目录。前台程序也能输出 OSC 7，因此只用于展示。
+    /// shell 最近一次通过 OSC 7 报告的目录。
     pub fn cwd(&self) -> Option<&str> {
         self.cwd.as_deref()
     }
@@ -104,36 +84,14 @@ impl ShellObserver {
         self.state
     }
 
-    /// 输入已入队但 shell 尚未回复，旧的空行观察不能代表此刻仍为空。
-    pub fn invalidate(&mut self) {
-        self.state = ShellState::Unknown;
+    /// 正在运行的命令文字；回到提示符后清空。
+    pub fn command(&self) -> Option<&str> {
+        self.command.as_deref()
     }
 
-    pub fn label(&self) -> &'static str {
-        match self.state {
-            ShellState::Unknown => "等待 shell 状态",
-            ShellState::PromptDrawing => "通知：提示符绘制中",
-            ShellState::Editing {
-                continuation: false,
-                empty: true,
-            } => "观察：主提示符 · 空行",
-            ShellState::Editing {
-                continuation: false,
-                empty: false,
-            } => "观察：主提示符 · 已有输入",
-            ShellState::Editing {
-                continuation: true,
-                empty: true,
-            } => "观察：续行 · 当前行为空",
-            ShellState::Editing {
-                continuation: true,
-                empty: false,
-            } => "观察：续行 · 已有输入",
-            ShellState::EditorInactive => "观察：行编辑已结束",
-            ShellState::Running => "通知：命令开始",
-            ShellState::Finished(_) => "通知：命令结束",
-            ShellState::OtherEditor => "观察：其他编辑上下文",
-        }
+    /// 最近一条命令的退出码；尚未执行过命令或 shell 未报告时为 None。
+    pub fn last_status(&self) -> Option<u8> {
+        self.last_status
     }
 }
 
@@ -141,19 +99,23 @@ impl ShellObserver {
 fn parse_osc7(uri: &[u8]) -> Option<String> {
     let rest = uri.strip_prefix(b"file://")?;
     let path = &rest[rest.iter().position(|&byte| byte == b'/')?..];
-    let mut bytes = Vec::with_capacity(path.len());
+    String::from_utf8(percent_decode(path)?).ok()
+}
+
+fn percent_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len());
     let mut index = 0;
-    while index < path.len() {
-        if path[index] == b'%' {
-            let hex = std::str::from_utf8(path.get(index + 1..index + 3)?).ok()?;
+    while index < text.len() {
+        if text[index] == b'%' {
+            let hex = std::str::from_utf8(text.get(index + 1..index + 3)?).ok()?;
             bytes.push(u8::from_str_radix(hex, 16).ok()?);
             index += 3;
         } else {
-            bytes.push(path[index]);
+            bytes.push(text[index]);
             index += 1;
         }
     }
-    String::from_utf8(bytes).ok()
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -171,8 +133,6 @@ mod tests {
         assert_eq!(observer.cwd(), Some("/Users/me/d ir/中;x%y"));
         assert!(marks.is_empty());
         assert_eq!(observer.state(), ShellState::Unknown);
-        observer.invalidate();
-        assert_eq!(observer.cwd(), Some("/Users/me/d ir/中;x%y"));
         // 非法编码、非 UTF-8、其他协议和缺少路径都不覆盖已知目录。
         for bad in [
             &b"\x1b]7;file://host/bad%zz\x07"[..],
@@ -186,48 +146,43 @@ mod tests {
     }
 
     #[test]
-    fn editing_state_is_distinct_from_prompt_drawing_and_is_invalidated_on_input() {
+    fn lifecycle_marks_update_state_and_last_status() {
         let mut observer = ShellObserver::default();
+        assert_eq!(observer.last_status(), None);
         observer.advance(b"\x1b]133;A\x07", |_| {});
-        assert_eq!(observer.state(), ShellState::PromptDrawing);
-        for (wire, continuation, empty) in [
-            ("start;1", false, true),
-            ("start;0", false, false),
-            ("cont;1", true, true),
-            ("cont;0", true, false),
-        ] {
-            let bytes = format!("\x1b]777;next-terminal;zle;1;{wire}\x1b\\");
-            // 协议头、参数和结束符都可能被 PTY 分块；逐字节喂入。
-            for byte in bytes.bytes() {
-                observer.advance(&[byte], |_| {});
-            }
-            assert_eq!(
-                observer.state(),
-                ShellState::Editing {
-                    continuation,
-                    empty
-                }
-            );
-            observer.invalidate();
-            assert_eq!(observer.state(), ShellState::Unknown);
-        }
-        observer.advance(b"\x1b]777;next-terminal;zle;1;inactive\x07", |_| {});
-        assert_eq!(observer.state(), ShellState::EditorInactive);
+        assert_eq!(observer.state(), ShellState::Prompt);
         observer.advance(b"\x1b]133;C\x07", |_| {});
         assert_eq!(observer.state(), ShellState::Running);
         observer.advance(b"\x1b]133;D;1\x07", |_| {});
-        assert_eq!(observer.state(), ShellState::Finished(Some(1)));
-        observer.advance(b"\x1b]777;next-terminal;zle;1;other\x07", |_| {});
-        assert_eq!(observer.state(), ShellState::OtherEditor);
+        assert_eq!(observer.state(), ShellState::Running);
+        assert_eq!(observer.last_status(), Some(1));
+        observer.advance(b"\x1b]133;A\x07", |_| {});
+        assert_eq!(observer.state(), ShellState::Prompt);
+        assert_eq!(observer.last_status(), Some(1));
     }
 
     #[test]
-    fn invalid_or_future_editing_messages_do_not_claim_a_primary_prompt() {
+    fn running_command_text_is_reported_until_the_next_prompt() {
         let mut observer = ShellObserver::default();
-        let mut marks = Vec::new();
-        observer.advance(b"\x1b]777;next-terminal;zle;2;start;1\x07\x1b]777;next-terminal;zle;1;start;2\x07\x1b]777;next-terminal;zle;1;start;1;extra\x07\x1b]777;someone-else;zle;1;start;1\x07", |mark| marks.push(mark));
-        assert!(marks.is_empty());
-        assert_eq!(observer.state(), ShellState::Unknown);
+        observer.advance(
+            b"\x1b]777;next-terminal;cmd;tail%20-f%20%E6%97%A5%E5%BF%97.log\x07\x1b]133;C\x07",
+            |_| {},
+        );
+        assert_eq!(observer.state(), ShellState::Running);
+        assert_eq!(observer.command(), Some("tail -f 日志.log"));
+        // 被截断的多字节字符不让整条命令丢失；空命令和非法编码不显示。
+        observer.advance(b"\x1b]777;next-terminal;cmd;ab%E6\x07", |_| {});
+        assert_eq!(observer.command(), Some("ab\u{fffd}"));
+        observer.advance(b"\x1b]777;next-terminal;cmd;%20\x07", |_| {});
+        assert_eq!(observer.command(), None);
+        observer.advance(b"\x1b]777;next-terminal;cmd;ls\x07", |_| {});
+        observer.advance(b"\x1b]777;next-terminal;cmd;%zz\x07", |_| {});
+        assert_eq!(observer.command(), None);
+        observer.advance(
+            b"\x1b]777;next-terminal;cmd;ls\x07\x1b]133;D;0\x07\x1b]133;A\x07",
+            |_| {},
+        );
+        assert_eq!(observer.command(), None);
     }
 
     #[test]
@@ -251,7 +206,7 @@ mod tests {
     fn ordinary_output_and_unrelated_or_invalid_osc_do_not_create_marks() {
         let mut observer = ShellObserver::default();
         let mut marks = Vec::new();
-        observer.advance(b"133;A hello\x1b]0;title\x07\x1b]133;B\x07\x1b]133;D;no\x07\x1b]133;D;256\x07\x1b]133;A;extra\x07", |mark| marks.push(mark));
+        observer.advance(b"133;A hello\x1b]0;title\x07\x1b]133;B\x07\x1b]133;D;no\x07\x1b]133;D;256\x07\x1b]133;A;extra\x07\x1b]777;next-terminal;zle;1;start;1\x07", |mark| marks.push(mark));
         assert!(marks.is_empty());
         assert_eq!(observer.state(), ShellState::Unknown);
         observer.advance(b"\x1b]133;D\x1b\\", |mark| marks.push(mark));
