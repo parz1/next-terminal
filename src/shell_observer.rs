@@ -1,6 +1,99 @@
-//! 被动观察 shell 集成发出的 OSC 133（命令生命周期）和 OSC 7（当前目录）。
-//! 前台程序也能输出这些序列，因此只用于展示。
-use alacritty_terminal::vte::{Parser, Perform};
+//! 被动观察 shell 集成发出的 OSC 133（命令生命周期）和 OSC 7（当前目录），
+//! 并把每条命令的文字、输出和退出码整理成记录。前台程序也能输出这些序列，
+//! 因此记录只用于展示和供外部读取，不参与任何输入决策。
+use alacritty_terminal::vte::{Params, Parser, Perform};
+use std::collections::VecDeque;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 每个会话保留的命令记录条数。
+const MAX_RECORDS: usize = 200;
+/// 单条命令保留的输出上限；超出时丢弃较早的部分。
+const MAX_OUTPUT: usize = 256 * 1024;
+
+/// 一条命令的结构化记录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandRecord {
+    /// 会话内递增的序号，从 1 开始。
+    pub sequence: u64,
+    pub command: String,
+    /// 命令开始时的目录。
+    pub cwd: Option<String>,
+    /// 去掉控制序列后的输出文字；命令还在运行时是到目前为止的输出。
+    pub output: String,
+    /// 输出超过上限，开头部分已被丢弃。
+    pub truncated: bool,
+    /// 运行过程中进入过全屏程序（备用屏幕），其间的画面不计入输出。
+    pub fullscreen: bool,
+    /// 退出码；命令还在运行或 shell 没有报告时为 None。
+    pub exit_code: Option<u8>,
+    pub running: bool,
+    /// Unix 毫秒时间戳。
+    pub started_ms: u64,
+    pub finished_ms: Option<u64>,
+}
+
+/// 把输出流整理成纯文字：回车回到行首覆盖（进度条只留最后一次），退格删除一个字符。
+#[derive(Default)]
+struct Capture {
+    text: String,
+    line_start: usize,
+    pending_return: bool,
+    truncated: bool,
+    fullscreen: bool,
+    /// 备用屏幕里的内容是全屏程序的画面，不是输出。
+    in_alternate: bool,
+}
+
+impl Capture {
+    fn push(&mut self, c: char) {
+        if self.in_alternate {
+            return;
+        }
+        if std::mem::take(&mut self.pending_return) {
+            self.text.truncate(self.line_start);
+        }
+        self.text.push(c);
+        if self.text.len() > MAX_OUTPUT {
+            let mut cut = self.text.len() - MAX_OUTPUT / 2;
+            while !self.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.text.drain(..cut);
+            self.line_start = self.line_start.saturating_sub(cut);
+            self.truncated = true;
+        }
+    }
+
+    fn control(&mut self, byte: u8) {
+        if self.in_alternate {
+            return;
+        }
+        match byte {
+            b'\n' => {
+                self.pending_return = false;
+                self.text.push('\n');
+                self.line_start = self.text.len();
+            }
+            b'\r' => self.pending_return = true,
+            0x08 if self.text.len() > self.line_start => {
+                self.text.pop();
+            }
+            b'\t' => self.push('\t'),
+            _ => {}
+        }
+    }
+
+    /// 末尾的空白一并去掉：主题的 precmd 常在提示符前打印空行，那不是命令的输出。
+    fn text(&self) -> String {
+        self.text.trim_end().to_owned()
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellMark {
@@ -25,12 +118,51 @@ pub struct ShellObserver {
     last_status: Option<u8>,
     cwd: Option<String>,
     command: Option<String>,
+    records: VecDeque<CommandRecord>,
+    capture: Capture,
+    next_sequence: u64,
 }
 
 impl ShellObserver {
     pub fn advance(&mut self, bytes: &[u8], mut on_mark: impl FnMut(ShellMark)) {
         struct Marks<'a, F>(&'a mut ShellObserver, F);
         impl<F: FnMut(ShellMark)> Perform for Marks<'_, F> {
+            fn print(&mut self, c: char) {
+                if self.0.state == ShellState::Running {
+                    self.0.capture.push(c);
+                }
+            }
+
+            fn execute(&mut self, byte: u8) {
+                if self.0.state == ShellState::Running {
+                    self.0.capture.control(byte);
+                }
+            }
+
+            fn csi_dispatch(
+                &mut self,
+                params: &Params,
+                intermediates: &[u8],
+                _: bool,
+                action: char,
+            ) {
+                // 进入／离开备用屏幕（vim、less 等全屏程序）。
+                let alternate = intermediates == b"?"
+                    && params
+                        .iter()
+                        .any(|param| matches!(param, [47] | [1047] | [1049]));
+                if alternate && self.0.state == ShellState::Running {
+                    match action {
+                        'h' => {
+                            self.0.capture.in_alternate = true;
+                            self.0.capture.fullscreen = true;
+                        }
+                        'l' => self.0.capture.in_alternate = false,
+                        _ => {}
+                    }
+                }
+            }
+
             fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
                 // VTE 按分号切分参数，这里拼回 OSC 7 的原值。
                 if let [b"7", rest @ ..] = params {
@@ -63,8 +195,14 @@ impl ShellObserver {
                         self.0.state = ShellState::Prompt;
                         self.0.command = None;
                     }
-                    ShellMark::CommandStarted => self.0.state = ShellState::Running,
-                    ShellMark::CommandFinished(code) => self.0.last_status = code,
+                    ShellMark::CommandStarted => {
+                        self.0.state = ShellState::Running;
+                        self.0.start_record();
+                    }
+                    ShellMark::CommandFinished(code) => {
+                        self.0.last_status = code;
+                        self.0.finish_record(code);
+                    }
                 }
                 (self.1)(mark);
             }
@@ -73,6 +211,72 @@ impl ShellObserver {
         let mut parser = std::mem::take(&mut self.parser);
         parser.advance(&mut Marks(self, &mut on_mark), bytes);
         self.parser = parser;
+    }
+
+    fn start_record(&mut self) {
+        self.finish_record(None);
+        self.capture = Capture::default();
+        self.next_sequence += 1;
+        if self.records.len() == MAX_RECORDS {
+            self.records.pop_front();
+        }
+        self.records.push_back(CommandRecord {
+            sequence: self.next_sequence,
+            command: self.command.clone().unwrap_or_default(),
+            cwd: self.cwd.clone(),
+            output: String::new(),
+            truncated: false,
+            fullscreen: false,
+            exit_code: None,
+            running: true,
+            started_ms: now_ms(),
+            finished_ms: None,
+        });
+    }
+
+    /// 结束仍在运行的那条记录；没有正在运行的记录时什么也不做。
+    fn finish_record(&mut self, code: Option<u8>) {
+        if let Some(record) = self.records.back_mut().filter(|record| record.running) {
+            record.output = self.capture.text();
+            record.truncated = self.capture.truncated;
+            record.fullscreen = self.capture.fullscreen;
+            record.exit_code = code;
+            record.running = false;
+            record.finished_ms = Some(now_ms());
+        }
+    }
+
+    /// 最近一条命令记录的序号；还没有执行过命令时为 0。
+    pub fn last_sequence(&self) -> u64 {
+        self.next_sequence
+    }
+
+    /// 按序号取一条记录；已被丢弃或尚未产生时为 None。
+    pub fn record(&self, sequence: u64) -> Option<CommandRecord> {
+        let first = self.records.front()?.sequence;
+        let index = usize::try_from(sequence.checked_sub(first)?).ok()?;
+        self.records.get(index).map(|record| self.snapshot(record))
+    }
+
+    /// 正在运行的记录补上到目前为止的输出。
+    fn snapshot(&self, record: &CommandRecord) -> CommandRecord {
+        let mut record = record.clone();
+        if record.running {
+            record.output = self.capture.text();
+            record.truncated = self.capture.truncated;
+            record.fullscreen = self.capture.fullscreen;
+        }
+        record
+    }
+
+    /// 最近的命令记录，从旧到新，最多 `limit` 条。正在运行的命令带有到目前为止的输出。
+    pub fn records(&self, limit: usize) -> Vec<CommandRecord> {
+        let skip = self.records.len().saturating_sub(limit);
+        self.records
+            .iter()
+            .skip(skip)
+            .map(|record| self.snapshot(record))
+            .collect()
     }
 
     /// shell 最近一次通过 OSC 7 报告的目录。
@@ -183,6 +387,106 @@ mod tests {
             |_| {},
         );
         assert_eq!(observer.command(), None);
+    }
+
+    fn command(observer: &mut ShellObserver, text: &str, output: &[u8], exit: u8) {
+        observer.advance(
+            format!("\x1b]777;next-terminal;cmd;{text}\x07\x1b]133;C\x07").as_bytes(),
+            |_| {},
+        );
+        observer.advance(output, |_| {});
+        observer.advance(
+            format!("\x1b]133;D;{exit}\x07\x1b]133;A\x07").as_bytes(),
+            |_| {},
+        );
+    }
+
+    #[test]
+    fn each_command_becomes_a_record_with_plain_text_output() {
+        let mut observer = ShellObserver::default();
+        // 提示符和回显在命令开始之前，不属于输出。
+        observer.advance(b"\x1b]133;A\x07$ ls\r\n", |_| {});
+        observer.advance(b"\x1b]7;file://host/work\x07", |_| {});
+        command(
+            &mut observer,
+            "ls",
+            b"\x1b[1;34msrc\x1b[0m\r\nREADME.md\r\n\r\n ",
+            0,
+        );
+        command(&mut observer, "false", b"", 1);
+        let records = observer.records(10);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].sequence, 1);
+        assert_eq!(records[0].command, "ls");
+        assert_eq!(records[0].cwd.as_deref(), Some("/work"));
+        assert_eq!(records[0].output, "src\nREADME.md");
+        assert_eq!(records[0].exit_code, Some(0));
+        assert!(!records[0].running);
+        assert!(records[0].finished_ms.is_some());
+        assert_eq!(records[1].command, "false");
+        assert_eq!(records[1].output, "");
+        assert_eq!(records[1].exit_code, Some(1));
+        assert_eq!(observer.records(1)[0].sequence, 2);
+    }
+
+    #[test]
+    fn running_command_exposes_output_so_far_and_progress_lines_collapse() {
+        let mut observer = ShellObserver::default();
+        observer.advance(
+            b"\x1b]777;next-terminal;cmd;build\x07\x1b]133;C\x07",
+            |_| {},
+        );
+        observer.advance(b"10%\r50%\r100%\r\nab\x08c\r\nlast", |_| {});
+        let running = &observer.records(10)[0];
+        assert!(running.running);
+        assert_eq!(running.exit_code, None);
+        assert_eq!(running.output, "100%\nac\nlast");
+        observer.advance(b"\x1b]133;D;0\x07", |_| {});
+        let finished = &observer.records(10)[0];
+        assert!(!finished.running);
+        assert_eq!(finished.output, "100%\nac\nlast");
+    }
+
+    #[test]
+    fn full_screen_programs_are_flagged_and_their_screen_is_not_output() {
+        let mut observer = ShellObserver::default();
+        command(
+            &mut observer,
+            "vim",
+            b"before\r\n\x1b[?1049hSCREEN CONTENT\x1b[?1049lafter\r\n",
+            0,
+        );
+        let record = &observer.records(1)[0];
+        assert!(record.fullscreen);
+        assert_eq!(record.output, "before\nafter");
+    }
+
+    #[test]
+    fn long_output_keeps_the_tail_and_old_records_are_dropped() {
+        let mut observer = ShellObserver::default();
+        let mut output = "x".repeat(MAX_OUTPUT + 10).into_bytes();
+        output.extend(b"\r\nTAIL");
+        command(&mut observer, "big", &output, 0);
+        let record = &observer.records(1)[0];
+        assert!(record.truncated);
+        assert!(record.output.len() <= MAX_OUTPUT);
+        assert!(record.output.ends_with("\nTAIL"));
+        for _ in 0..MAX_RECORDS + 5 {
+            command(&mut observer, "true", b"", 0);
+        }
+        let records = observer.records(usize::MAX);
+        assert_eq!(records.len(), MAX_RECORDS);
+        // 按序号取记录：被丢弃的、最新的和还没产生的。
+        assert_eq!(observer.last_sequence(), MAX_RECORDS as u64 + 6);
+        assert!(observer.record(1).is_none());
+        assert_eq!(observer.record(7).unwrap().sequence, 7);
+        assert_eq!(
+            observer.record(observer.last_sequence()).unwrap().command,
+            "true"
+        );
+        assert!(observer.record(observer.last_sequence() + 1).is_none());
+        assert!(observer.record(0).is_none());
+        assert_eq!(records.last().unwrap().sequence, MAX_RECORDS as u64 + 6);
     }
 
     #[test]

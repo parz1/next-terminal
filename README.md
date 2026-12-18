@@ -10,6 +10,7 @@
 
 - **窗口**：GPUI 原生窗口，不使用 WebView。透明标题栏与终端背景连成一体，正中只显示当前目录；没有状态栏和边线。
 - **多会话**：Cmd+T 或标题栏右端的加号新开会话，沿用当前会话的目录。侧栏每行一个会话：色点表示状态（灰色空闲、蓝色有命令在跑、绿色表示在后台跑完还没看过、红色表示最近一条命令失败、空心表示 shell 已结束），标题是正在运行的命令，空闲时是目录名。Cmd+1…9 和 Cmd+Shift+[ ／ ] 切换，Cmd+W 关闭当前会话，Cmd+B 收起或展开侧栏（收起时标题栏右侧显示“2 / 4”）。
+- **供 agent 使用**：其他程序可以通过本地控制接口打开会话、执行命令，拿到结构化的结果（命令、输出文字、退出码、耗时），见下面的“供 agent 使用”一节。agent 打开的会话和你自己的会话出现在同一个侧栏里，带打开者的名字。
 - **总览**：Cmd+P 浮出所有会话的卡片，带状态、目录和屏幕最后几行的预览；直接输入文字（含中文输入法）按标题和目录筛选，方向键选择，回车切换。
 - **会话**：通过 portable-pty 启动账户默认登录 shell（不受父进程 `SHELL` 影响），从 Finder／Dock 启动时改从家目录开始。shell 正常退出时会话随之移除，最后一个会话结束时关窗；异常退出或出错时保留最后的屏幕并在底部说明原因。Cmd+Q 和关闭按钮先回收所有 shell 再关窗。
 - **渲染**：Alacritty 解析器维护字符网格，按“布局计划 → 绘制”两步渲染。支持 256 色与真彩色、粗体、斜体、下划线、波浪线、删除线、反显和暗色，中文双格与组合字符；程序通过 OSC 4/10/11/12 改写的颜色优先于主题。光标遵循程序请求的形状，窗口失焦时变为空心框。
@@ -28,7 +29,8 @@
 - 只有一套深色主题和固定的 Menlo 13 号字体，没有设置界面。已升级到 GPUI Kit，可以直接使用其组件来做设置页，但尚未接入。
 - 单窗口，没有分屏；会话不能重命名、拖动排序或分组，关闭应用后不恢复。没有历史搜索、拖选自动滚动和矩形选择。
 - 会话状态依赖 zsh 集成：其他 shell、SSH 到远程主机之后以及嵌套 shell 里的命令，色点和标题不会变化（SSH 会话在本地显示为一条正在运行的 `ssh …` 命令）。
-- OSC 133 的命令标记目前只用于会话状态，还没有用在网格里（例如跳到上一条命令、标出失败的命令）。
+- 命令记录目前只用于会话状态和控制接口，还没有用在网格里（例如跳到上一条命令、标出失败的命令）。
+- 控制接口只在有 zsh 集成的会话里知道命令何时结束；其他 shell 和 SSH 之后的远程命令只能用 `send` 和 `screen` 直接读写。多行命令的记录只保留第一行作为命令文字。还没有 MCP 封装，agent 目前通过 `ntctl` 命令行使用。
 - 当前目录只在集成的 zsh 中跟随 `cd`；其他 shell、SSH 和嵌套 shell 显示启动目录。
 - OSC 52 剪贴板、颜色查询和扩展键盘协议未处理。
 - 平台相关代码仅支持 macOS。强制杀死应用可能留下 `/tmp/next-terminal-zsh-*` 临时目录。
@@ -55,13 +57,61 @@ cargo test
 cargo build
 ```
 
-当前共 40 个单元测试和 3 个真实 PTY 集成测试。每轮的测试范围和原生窗口检查见[验证记录](docs/verification-log.md)。
+当前共 50 个单元测试和 3 个真实 PTY 集成测试。每轮的测试范围和原生窗口检查见[验证记录](docs/verification-log.md)。
 
 旧的有限采集示例继续保留，便于诊断 PTY 与解析链路：
 
 ```sh
 cargo run --example pty_roundtrip
 ```
+
+## 供 agent 使用
+
+编码 agent 自带的 shell 工具每次执行都是一个看不见的子进程。让它改用这个终端，你能在侧栏里看到它开了哪些会话、正在跑什么、哪条失败了，随时切过去看或接手；它拿到的也不是一屏字符，而是每条命令的输出文字和退出码。
+
+`cargo build` 会同时生成命令行客户端 `target/debug/ntctl`：
+
+```bash
+ntctl open --name claude --cwd ~/project    # 新开一个会话，返回编号，例如 1
+ntctl run 1 -- cargo test                   # 执行并等待结束，返回 JSON
+ntctl run 1 --text -- cargo test            # 只打印输出，并沿用命令的退出码
+ntctl run 1 --timeout 5 -- npm run dev      # 超时只是不再等，命令继续运行
+ntctl wait 1                                # 等正在运行的命令结束
+ntctl send 1 --enter y                      # 回答交互式程序
+ntctl interrupt 1                           # Ctrl+C
+ntctl screen 1                              # 当前屏幕上的文字
+ntctl history 1 --limit 5                   # 最近的命令记录
+ntctl list                                  # 所有会话及其状态
+ntctl close 1
+```
+
+`run` 的结果：
+
+```json
+{
+  "record": {
+    "sequence": 1,
+    "command": "echo hello; ls Cargo.toml",
+    "cwd": "/Users/me/project",
+    "output": "hello\nCargo.toml",
+    "exit_code": 0,
+    "running": false,
+    "truncated": false,
+    "fullscreen": false,
+    "duration_ms": 17
+  },
+  "timed_out": false,
+  "ok": true
+}
+```
+
+规则：
+
+- **读取对所有会话开放，输入只对自己打开的会话开放。** agent 可以看你的会话里发生了什么，但不能往里面打字或把它关掉。
+- 会话在后台打开，不会抢走你正在看的会话。
+- 会话正在运行命令时 `run` 直接报错而不是排队；用 `wait` 等它结束。
+- 输出是去掉颜色等控制序列后的文字，进度条只保留最后一次；超过 256 KiB 时保留末尾并标记 `truncated`。全屏程序（vim、less）的画面不计入输出，记录会标记 `fullscreen`。每个会话保留最近 200 条记录。
+- 接口是一个 Unix socket，位于 `~/Library/Application Support/NextTerminal/`，目录和 socket 只有当前用户可以访问，不监听网络。会话里的程序可以从环境变量 `NEXT_TERMINAL_SOCKET` 和 `NEXT_TERMINAL_SESSION` 得到接口位置和自己的会话编号。协议是一行一个 JSON，见 [架构说明](docs/architecture.md)。
 
 ## 实现
 
@@ -77,7 +127,9 @@ cargo run --example pty_roundtrip
 | `src/chrome.rs` | 路径缩写等外框展示规则 |
 | `src/pty.rs` | PTY 启动、有序的输入／尺寸队列、读取线程和进程回收 |
 | `src/screen.rs` | 网格尺寸计算、Alacritty 屏幕初始化、诊断与解析／重排测试 |
-| `src/shell_observer.rs` | 从输出流中解析 OSC 133、OSC 7 和命令文字，保存命令状态、退出码和当前目录 |
+| `src/shell_observer.rs` | 从输出流中解析 OSC 133、OSC 7 和命令文字，保存命令状态、退出码和当前目录，并把每条命令的输出整理成记录 |
+| `src/control.rs` | 本地控制接口：Unix socket 服务、协议，以及由轮询组合出的 `run` 和 `wait` |
+| `src/bin/ntctl.rs` | 控制接口的命令行客户端 |
 | `src/zsh_startup.rs` | 会话私有启动文件、恢复用户配置目录、首个提示符加载内嵌脚本 |
 | `scripts/zsh-integration.zsh` | zsh 的 preexec／precmd hook，发出 OSC 133、OSC 7 和命令文字 |
 | `tests/interactive_pty.rs` | 真实 shell 的连续输入输出、尺寸通知、命令通知与退出回收测试 |
@@ -91,9 +143,10 @@ cargo run --example pty_roundtrip
 目标是替换日常使用的 Termius 和 Warp，但保持本地优先、配置即文件、不绑账号。
 
 1. 在 macOS 上人手确认多会话、输入法和各项快捷键，按反馈调整外观。
-2. 命令感知：在网格里跳到上一条命令、标出失败的命令、复制某条命令的输出、长命令结束时通知。
-3. 主机列表：总览同时作为命令面板，搜索 `~/.ssh/config` 里的主机并在新会话中用系统 `ssh` 连接。
-4. 项目文件与命令片段：一个可以放进仓库的文件定义一组会话、主机和常用命令。
-5. 字体与主题设置、鼠标协议、SFTP 面板。
+2. agent 接口：MCP 封装，让 Claude Code 等直接把它当工具用；用户接手 agent 会话、agent 请求用户确认的交互。
+3. 命令感知：在网格里跳到上一条命令、标出失败的命令、复制某条命令的输出、长命令结束时通知。
+4. 主机列表：总览同时作为命令面板，搜索 `~/.ssh/config` 里的主机并在新会话中用系统 `ssh` 连接。
+5. 项目文件与命令片段：一个可以放进仓库的文件定义一组会话、主机和常用命令。
+6. 字体与主题设置、鼠标协议、SFTP 面板。
 
-AI 会做，但做法未定；命令感知提供的结构化上下文和命令面板是为它预留的两个入口。账号和云同步不在范围内。
+AI 的做法是让现有的 agent 使用这个终端，而不是在终端里再做一个对话框。账号和云同步不在范围内。

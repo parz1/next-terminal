@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod control;
 pub mod screen;
 pub mod shell_observer;
 

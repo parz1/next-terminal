@@ -62,6 +62,8 @@ pub struct Pane {
     /// 在后台跑完了一条命令，用户还没切回来看过。
     unseen: bool,
     directory: PathBuf,
+    /// 由控制接口打开的会话记下打开者的名字；只有这些会话接受来自接口的输入。
+    pub agent: Option<String>,
 }
 
 impl Pane {
@@ -70,6 +72,8 @@ impl Pane {
         id: usize,
         size: GridSize,
         directory: PathBuf,
+        environment: Vec<(String, String)>,
+        agent: Option<String>,
     ) -> (Self, Option<async_channel::Receiver<Event>>) {
         let mut pane = Self {
             id,
@@ -84,8 +88,9 @@ impl Pane {
             preedit: Preedit::default(),
             unseen: false,
             directory: directory.clone(),
+            agent,
         };
-        match Session::start_in(size, directory) {
+        match Session::start_in(size, directory, environment) {
             Err(error) => {
                 pane.lifecycle = Lifecycle::Ended(format!("启动失败：{error:#}").into());
                 (pane, None)
@@ -238,8 +243,8 @@ impl Pane {
         })
     }
 
-    /// 屏幕上最后几行非空文字，供总览卡片预览。
-    pub fn preview(&self, lines: usize) -> Vec<String> {
+    /// 当前视口里每一行的文字，去掉行尾空白。
+    fn rows(&self) -> Vec<String> {
         let Some(terminal) = &self.terminal else {
             return Vec::new();
         };
@@ -254,12 +259,37 @@ impl Pane {
                 rows.last_mut().unwrap().push(cell.c);
             }
         }
-        let mut rows: Vec<String> = rows
+        rows.iter().map(|row| row.trim_end().to_owned()).collect()
+    }
+
+    /// 屏幕上最后几行非空文字，供总览卡片预览。
+    pub fn preview(&self, lines: usize) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .rows()
             .into_iter()
-            .map(|row| row.trim_end().to_owned())
             .filter(|row| !row.is_empty())
             .collect();
         rows.drain(..rows.len().saturating_sub(lines));
         rows
+    }
+
+    /// 当前屏幕的文字，保留中间的空行，去掉末尾的空行。供控制接口读取。
+    pub fn screen_text(&self) -> String {
+        let mut rows = self.rows();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows.join("\n")
+    }
+
+    /// 控制接口里的状态名。
+    pub fn state_name(&self) -> &'static str {
+        match (&self.lifecycle, self.observer.state()) {
+            (Lifecycle::Starting, _) => "starting",
+            (Lifecycle::Ended(_), _) => "ended",
+            (_, ShellState::Prompt) => "prompt",
+            (_, ShellState::Running) => "running",
+            (_, ShellState::Unknown) => "unknown",
+        }
     }
 }

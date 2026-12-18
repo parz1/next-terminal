@@ -211,13 +211,15 @@ impl Session {
     pub fn start_with_size(
         size: screen::GridSize,
     ) -> anyhow::Result<(Self, async_channel::Receiver<Event>)> {
-        Self::start_in(size, launch_directory())
+        Self::start_in(size, launch_directory(), Vec::new())
     }
 
     /// 在指定目录启动 shell；新会话用它沿用当前会话的目录。
+    /// `environment` 是额外传给 shell 的环境变量。
     pub fn start_in(
         size: screen::GridSize,
         directory: std::path::PathBuf,
+        environment: Vec<(String, String)>,
     ) -> anyhow::Result<(Self, async_channel::Receiver<Event>)> {
         let (commands, command_rx) = mpsc::channel();
         let (events, event_rx) = async_channel::bounded(64);
@@ -226,9 +228,14 @@ impl Session {
         std::thread::Builder::new()
             .name("pty-session".into())
             .spawn(move || {
-                if let Err(error) =
-                    run_session(command_rx, reader_commands, &events, size, directory)
-                {
+                if let Err(error) = run_session(
+                    command_rx,
+                    reader_commands,
+                    &events,
+                    size,
+                    directory,
+                    environment,
+                ) {
                     let _ = events.send_blocking(Event::Failed(format!("{error:#}")));
                 }
                 drop(done);
@@ -248,6 +255,7 @@ fn run_session(
     events: &async_channel::Sender<Event>,
     size: screen::GridSize,
     directory: std::path::PathBuf,
+    environment: Vec<(String, String)>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -274,6 +282,9 @@ fn run_session(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "NextTerminal");
+    for (name, value) in environment {
+        command.env(name, value);
+    }
     let shell = command.get_shell();
     // 临时启动文件的生命周期覆盖 shell 启动与退出；错误路径也由 TempDir 自动清理。
     let _startup = match crate::zsh_startup::configure(&mut command) {

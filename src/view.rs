@@ -15,7 +15,9 @@ use gpui_kit::{
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, UTF16Selection, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
+use next_terminal::control::{self, Backend};
 use next_terminal::screen::GridSize;
+use serde_json::{Value, json};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,45 @@ use std::time::{Duration, Instant};
 const SIZE_HINT: Duration = Duration::from_millis(900);
 /// 总览卡片里预览的行数。
 const PREVIEW_LINES: usize = 4;
+
+/// 控制接口允许同时存在的会话总数，防止失控的脚本无限开会话。
+const MAX_SESSIONS: usize = 32;
+
+/// 控制接口的一次调用：请求，以及把结果送回连接线程的通道。
+type ControlCall = (Value, std::sync::mpsc::Sender<Result<Value, String>>);
+
+/// 把连接线程上的调用转到界面线程执行。
+struct WindowBackend(async_channel::Sender<ControlCall>);
+
+impl Backend for WindowBackend {
+    fn call(&self, request: &Value) -> Result<Value, String> {
+        let (reply, result) = std::sync::mpsc::channel();
+        self.0
+            .send_blocking((request.clone(), reply))
+            .map_err(|_| "终端窗口已经关闭".to_owned())?;
+        result
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "终端窗口没有响应".to_owned())?
+    }
+}
+
+/// 启动控制接口。失败时终端照常工作，只是不能被外部程序使用。
+fn start_control() -> (
+    Option<control::Server>,
+    Option<async_channel::Receiver<ControlCall>>,
+) {
+    let (calls, receiver) = async_channel::bounded(64);
+    let server = control::socket_path(std::process::id())
+        .ok_or_else(|| std::io::Error::other("没有 HOME"))
+        .and_then(|path| control::Server::start(path, std::sync::Arc::new(WindowBackend(calls))));
+    match server {
+        Ok(server) => (Some(server), Some(receiver)),
+        Err(error) => {
+            eprintln!("控制接口不可用：{error}");
+            (None, None)
+        }
+    }
+}
 
 /// Cmd+P 总览：所有会话的卡片，输入文字可以筛选。
 #[derive(Default)]
@@ -48,6 +89,8 @@ pub struct TerminalWindow {
     theme: Theme,
     /// 最近一次因调整窗口改变行列的时间，用于短暂显示行列提示。
     resized_at: Option<Instant>,
+    /// 供其他程序使用的本地控制接口；窗口关闭时随之移除。
+    control: Option<control::Server>,
 }
 
 impl TerminalWindow {
@@ -63,6 +106,7 @@ impl TerminalWindow {
         focus.focus(window, cx);
         let cell = CellMetrics::measure(window, &theme);
         let grid_size = available_grid_size(window, cell.width, &theme.metrics, false);
+        let (control, calls) = start_control();
         let mut view = Self {
             panes: Vec::new(),
             active: 0,
@@ -77,8 +121,18 @@ impl TerminalWindow {
             window_title: String::new(),
             theme,
             resized_at: None,
+            control,
         };
-        view.open_pane(next_terminal::pty::launch_directory(), window, cx);
+        view.open_pane(
+            next_terminal::pty::launch_directory(),
+            None,
+            true,
+            window,
+            cx,
+        );
+        if let Some(calls) = calls {
+            view.serve_control(calls, window, cx);
+        }
         // 启动时的初始尺寸不算“调整窗口”，不显示行列提示。
         view.resized_at = None;
         let this = cx.weak_entity();
@@ -110,19 +164,29 @@ impl TerminalWindow {
         self.sidebar_enabled && self.panes.len() > 1
     }
 
-    /// 新开一个会话并切过去；会话各自的事件循环把输出送回这里。
+    /// 新开一个会话，返回它的编号；会话各自的事件循环把输出送回这里。
+    /// `agent` 是通过控制接口打开时打开者的名字；`activate` 决定是否切过去。
     fn open_pane(
         &mut self,
         directory: std::path::PathBuf,
+        agent: Option<String>,
+        activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> usize {
         let id = self.next_pane_id;
         self.next_pane_id += 1;
         // 侧栏可能因为这个会话而出现，先按新布局算好行列再启动 shell。
         let sidebar = self.sidebar_enabled && !self.panes.is_empty();
         let size = available_grid_size(window, self.cell.width, &self.theme.metrics, sidebar);
-        let (pane, events) = Pane::start(id, size, directory);
+        let mut environment = vec![(control::SESSION_ENV.to_owned(), id.to_string())];
+        if let Some(server) = &self.control {
+            environment.push((
+                control::SOCKET_ENV.to_owned(),
+                server.path().display().to_string(),
+            ));
+        }
+        let (pane, events) = Pane::start(id, size, directory, environment, agent);
         if let Some(session) = &pane.session {
             let shutdown = session.shutdown.clone();
             cx.on_app_quit(move |_, _| {
@@ -135,7 +199,9 @@ impl TerminalWindow {
             .detach();
         }
         self.panes.push(pane);
-        self.active = self.panes.len() - 1;
+        if activate {
+            self.active = self.panes.len() - 1;
+        }
         if let Some(events) = events {
             let executor = cx.background_executor().clone();
             let window_handle = window.window_handle();
@@ -164,6 +230,7 @@ impl TerminalWindow {
         }
         self.sync_size(window, cx);
         self.update_window_title(window);
+        id
     }
 
     fn handle_events(
@@ -232,12 +299,15 @@ impl TerminalWindow {
             .pane()
             .map_or_else(next_terminal::pty::launch_directory, Pane::cwd);
         self.switcher = None;
-        self.open_pane(directory, window, cx);
+        self.open_pane(directory, None, true, window, cx);
     }
 
     /// Cmd+W：关闭当前会话。已经结束的会话直接移除，仍在运行的先回收 shell。
     fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.active;
+        self.close_pane_at(self.active, window, cx);
+    }
+
+    fn close_pane_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get_mut(index) else {
             window.remove_window();
             return;
@@ -321,6 +391,152 @@ impl TerminalWindow {
             });
         })
         .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // 控制接口
+
+    fn serve_control(
+        &mut self,
+        calls: async_channel::Receiver<ControlCall>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            while let Ok((request, reply)) = calls.recv().await {
+                let result = window_handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.control(&request, window, cx))
+                    })
+                    .map_err(|_| "终端窗口已经关闭".to_owned())
+                    .and_then(|result| result.map_err(|_| "终端窗口已经关闭".to_owned()))
+                    .and_then(|result| result);
+                let _ = reply.send(result);
+            }
+        })
+        .detach();
+    }
+
+    fn session_info(&self, index: usize) -> Value {
+        let pane = &self.panes[index];
+        json!({
+            "session": pane.id,
+            "title": pane.title(self.home.as_deref()),
+            "cwd": pane.cwd().display().to_string(),
+            "state": pane.state_name(),
+            "command": pane.observer.command(),
+            "exit_code": pane.observer.last_status(),
+            "last_sequence": pane.observer.last_sequence(),
+            "agent": pane.agent,
+            "active": index == self.active,
+            "rows": self.grid_size.rows,
+            "columns": self.grid_size.columns,
+        })
+    }
+
+    /// 执行控制接口的一个基本操作。读取对所有会话开放；
+    /// 输入和关闭只对通过接口打开的会话开放，用户自己的会话不会被外部程序操作。
+    fn control(
+        &mut self,
+        request: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let op = request["op"].as_str().unwrap_or_default();
+        match op {
+            "list" => {
+                let sessions: Vec<_> = (0..self.panes.len())
+                    .map(|index| self.session_info(index))
+                    .collect();
+                return Ok(json!({"sessions": sessions}));
+            }
+            "open" => {
+                if self.panes.len() >= MAX_SESSIONS {
+                    return Err(format!(
+                        "会话数量已到上限（{MAX_SESSIONS}），先关闭不用的会话"
+                    ));
+                }
+                let directory = match request["cwd"].as_str() {
+                    Some(path) if std::path::Path::new(path).is_dir() => path.into(),
+                    Some(path) => return Err(format!("目录不存在：{path}")),
+                    None => next_terminal::pty::launch_directory(),
+                };
+                let name: String = request["name"]
+                    .as_str()
+                    .unwrap_or("agent")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(32)
+                    .collect();
+                let name = if name.trim().is_empty() {
+                    "agent".to_owned()
+                } else {
+                    name.trim().to_owned()
+                };
+                // 在后台打开：不打断用户正在看的会话，侧栏里能看到它出现。
+                let id = self.open_pane(directory, Some(name), false, window, cx);
+                return Ok(json!({"session": id}));
+            }
+            _ => {}
+        }
+        let id = request["session"]
+            .as_u64()
+            .ok_or("缺少 session（会话编号）")?;
+        let index = self
+            .panes
+            .iter()
+            .position(|pane| pane.id as u64 == id)
+            .ok_or_else(|| format!("没有会话 {id}"))?;
+        let owned = self.panes[index].agent.is_some();
+        let read_only =
+            || format!("会话 {id} 是用户的会话，只能读取。用 open 打开自己的会话再操作。");
+        let pane = &mut self.panes[index];
+        match op {
+            "info" => Ok(self.session_info(index)),
+            "screen" => Ok(json!({
+                "text": pane.screen_text(),
+                "rows": self.grid_size.rows,
+                "columns": self.grid_size.columns,
+            })),
+            "history" => {
+                let limit = request["limit"].as_u64().unwrap_or(20).min(200) as usize;
+                let records: Vec<_> = pane
+                    .observer
+                    .records(limit)
+                    .iter()
+                    .map(control::record_json)
+                    .collect();
+                Ok(json!({"records": records}))
+            }
+            "record" => {
+                let sequence = request["sequence"].as_u64().unwrap_or(0);
+                let record = pane.observer.record(sequence);
+                Ok(json!({"record": record.as_ref().map(control::record_json)}))
+            }
+            "write" => {
+                if !owned {
+                    return Err(read_only());
+                }
+                let text = request["text"].as_str().ok_or("缺少 text")?;
+                if text.len() > 1024 * 1024 {
+                    return Err("一次输入不能超过 1 MiB".into());
+                }
+                if !pane.write(text.as_bytes()) {
+                    return Err(format!("会话 {id} 已经结束"));
+                }
+                cx.notify();
+                Ok(json!({}))
+            }
+            "close" => {
+                if !owned {
+                    return Err(read_only());
+                }
+                self.close_pane_at(index, window, cx);
+                Ok(json!({}))
+            }
+            other => Err(format!("未知的操作：{other}")),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -867,10 +1083,13 @@ impl TerminalWindow {
             .enumerate()
             .map(|(index, pane)| {
                 let active = index == self.active;
-                let detail = match &pane.lifecycle {
-                    Lifecycle::Ended(reason) => reason.to_string(),
+                let detail = match (&pane.lifecycle, &pane.agent) {
+                    (Lifecycle::Ended(reason), _) => reason.to_string(),
+                    // 由其他程序打开的会话标出打开者，和用户自己的会话区分开。
+                    (_, Some(agent)) => format!("{agent} · {}", pane.directory(home)),
                     _ => pane.directory(home),
                 };
+                let from_agent = pane.agent.is_some();
                 let title = pane.title(home);
                 div()
                     .id(("session", pane.id))
@@ -909,7 +1128,11 @@ impl TerminalWindow {
                                     div()
                                         .truncate()
                                         .text_size(px(metrics.ui_small))
-                                        .text_color(color(colors.text_faint))
+                                        .text_color(if from_agent {
+                                            tint(colors.accent, 0.75)
+                                        } else {
+                                            tint(colors.text_faint, 1.0)
+                                        })
                                         .child(detail),
                                 )
                             }),
