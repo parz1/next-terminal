@@ -30,7 +30,7 @@
 - 单窗口，没有分屏；会话不能重命名、拖动排序或分组，关闭应用后不恢复。没有历史搜索、拖选自动滚动和矩形选择。
 - 会话状态依赖 zsh 集成：其他 shell、SSH 到远程主机之后以及嵌套 shell 里的命令，色点和标题不会变化（SSH 会话在本地显示为一条正在运行的 `ssh …` 命令）。
 - 命令记录目前只用于会话状态和控制接口，还没有用在网格里（例如跳到上一条命令、标出失败的命令）。
-- 控制接口只在有 zsh 集成的会话里知道命令何时结束；其他 shell 和 SSH 之后的远程命令只能用 `send` 和 `screen` 直接读写。多行命令的记录只保留第一行作为命令文字。还没有 MCP 封装，agent 目前通过 `ntctl` 命令行使用。
+- 控制接口只在有 zsh 集成的会话里知道命令何时结束；其他 shell 和 SSH 之后的远程命令只能用 `send` 和 `screen` 直接读写。多行命令的记录只保留第一行作为命令文字。MCP 服务只提供工具，没有资源和通知：后台命令结束时不会主动告诉 agent，需要它自己 `terminal_wait`。
 - 当前目录只在集成的 zsh 中跟随 `cd`；其他 shell、SSH 和嵌套 shell 显示启动目录。
 - OSC 52 剪贴板、颜色查询和扩展键盘协议未处理。
 - 平台相关代码仅支持 macOS。强制杀死应用可能留下 `/tmp/next-terminal-zsh-*` 临时目录。
@@ -57,7 +57,7 @@ cargo test
 cargo build
 ```
 
-当前共 50 个单元测试和 3 个真实 PTY 集成测试。每轮的测试范围和原生窗口检查见[验证记录](docs/verification-log.md)。
+当前共 53 个单元测试和 3 个真实 PTY 集成测试。每轮的测试范围和原生窗口检查见[验证记录](docs/verification-log.md)。
 
 旧的有限采集示例继续保留，便于诊断 PTY 与解析链路：
 
@@ -84,6 +84,28 @@ ntctl history 1 --limit 5                   # 最近的命令记录
 ntctl list                                  # 所有会话及其状态
 ntctl close 1
 ```
+
+### 作为 MCP 工具
+
+`ntctl mcp` 是一个走标准输入输出的 MCP 服务，把上面的操作变成 agent 可以直接调用的工具：`terminal_open`、`terminal_run`、`terminal_wait`、`terminal_send`、`terminal_interrupt`、`terminal_screen`、`terminal_history`、`terminal_list`、`terminal_close`。以 Claude Code 为例，在项目里注册（路径换成你机器上 `ntctl` 的绝对路径）：
+
+```bash
+claude mcp add next-terminal -- /绝对路径/target/debug/ntctl mcp
+```
+
+其他支持 MCP 的客户端在各自的配置里把命令设为 `ntctl`、参数设为 `mcp` 即可。会话在侧栏里显示的名字默认取客户端的名字。终端没有运行时工具调用会报错说明，重新打开终端后不需要重启 agent。
+
+`terminal_run` 返回给模型的是一段文字，第一行是结果，后面是输出：
+
+```text
+[exit 1 · 17ms · /Users/me/project]
+$ ls /no-such-dir
+ls: /no-such-dir: No such file or directory
+```
+
+命令失败不算工具失败，模型照常看到输出和退出码；只有接口本身拒绝（会话正忙、无权写入、终端未运行）才标记为错误。
+
+### 命令行的 JSON 结果
 
 `run` 的结果：
 
@@ -129,7 +151,8 @@ ntctl close 1
 | `src/screen.rs` | 网格尺寸计算、Alacritty 屏幕初始化、诊断与解析／重排测试 |
 | `src/shell_observer.rs` | 从输出流中解析 OSC 133、OSC 7 和命令文字，保存命令状态、退出码和当前目录，并把每条命令的输出整理成记录 |
 | `src/control.rs` | 本地控制接口：Unix socket 服务、协议，以及由轮询组合出的 `run` 和 `wait` |
-| `src/bin/ntctl.rs` | 控制接口的命令行客户端 |
+| `src/mcp.rs` | MCP 服务：把控制接口的操作转换成工具，并把结果写成模型好读的文字 |
+| `src/bin/ntctl.rs` | 控制接口的命令行客户端；`ntctl mcp` 以 MCP 服务方式运行 |
 | `src/zsh_startup.rs` | 会话私有启动文件、恢复用户配置目录、首个提示符加载内嵌脚本 |
 | `scripts/zsh-integration.zsh` | zsh 的 preexec／precmd hook，发出 OSC 133、OSC 7 和命令文字 |
 | `tests/interactive_pty.rs` | 真实 shell 的连续输入输出、尺寸通知、命令通知与退出回收测试 |
@@ -143,7 +166,7 @@ ntctl close 1
 目标是替换日常使用的 Termius 和 Warp，但保持本地优先、配置即文件、不绑账号。
 
 1. 在 macOS 上人手确认多会话、输入法和各项快捷键，按反馈调整外观。
-2. agent 接口：MCP 封装，让 Claude Code 等直接把它当工具用；用户接手 agent 会话、agent 请求用户确认的交互。
+2. agent 接口：打包后的固定安装路径与一键注册；用户接手 agent 会话、agent 请求用户确认的交互；命令结束时主动通知 agent。
 3. 命令感知：在网格里跳到上一条命令、标出失败的命令、复制某条命令的输出、长命令结束时通知。
 4. 主机列表：总览同时作为命令面板，搜索 `~/.ssh/config` 里的主机并在新会话中用系统 `ssh` 连接。
 5. 项目文件与命令片段：一个可以放进仓库的文件定义一组会话、主机和常用命令。

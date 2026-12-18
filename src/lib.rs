@@ -1,5 +1,7 @@
 #[cfg(unix)]
 pub mod control;
+#[cfg(unix)]
+pub mod mcp;
 pub mod screen;
 pub mod shell_observer;
 

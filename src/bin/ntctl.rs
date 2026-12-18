@@ -2,7 +2,7 @@
 //! 每个子命令对应一个请求，结果以 JSON 打印到标准输出。
 use next_terminal::control;
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,6 +23,7 @@ ntctl：从命令行或 agent 使用 Next Terminal
   history <会话> [--limit 条数]     最近的命令记录
   info <会话>                       会话状态
   close <会话>                      关闭会话
+  mcp                               作为 MCP 服务运行（标准输入输出），供 agent 直接调用
 
 你可以读取所有会话，但只能向自己用 open 打开的会话输入或把它关闭。
 --text 只打印命令输出，并以命令的退出码退出。
@@ -81,6 +82,9 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
     }
     let socket = option(&mut arguments, "--socket")?.map(PathBuf::from);
     let command = arguments.remove(0);
+    if command == "mcp" {
+        return serve_mcp(socket);
+    }
     let mut text_only = false;
     let session = |arguments: &mut Vec<String>| -> Result<u64, String> {
         if arguments.is_empty() {
@@ -187,4 +191,38 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
         Some(code) => ExitCode::from(code as u8),
         None => ExitCode::SUCCESS,
     })
+}
+
+/// 作为 MCP 服务运行：从标准输入逐行读 JSON-RPC 消息，回复写到标准输出。
+/// 每次工具调用时才去找终端，所以终端重启后不需要重启这个进程。
+fn serve_mcp(socket: Option<PathBuf>) -> Result<ExitCode, String> {
+    let mut server = next_terminal::mcp::Server::default();
+    let transport = |request: &Value| -> Result<Value, String> {
+        let socket = socket
+            .clone()
+            .or_else(control::discover)
+            .ok_or("Next Terminal is not running. Ask the user to open it, then try again.")?;
+        control::request(&socket, request)
+            .map_err(|error| format!("Cannot reach Next Terminal: {error}"))
+    };
+    let mut output = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(message) => server.handle(&message, &transport),
+            Err(error) => Some(json!({
+                "jsonrpc": "2.0", "id": null,
+                "error": {"code": -32700, "message": format!("Parse error: {error}")},
+            })),
+        };
+        if let Some(reply) = reply
+            && (writeln!(output, "{reply}").is_err() || output.flush().is_err())
+        {
+            break;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

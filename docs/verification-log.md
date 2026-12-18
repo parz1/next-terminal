@@ -2,6 +2,16 @@
 
 按时间倒序保存每轮的测试与原生窗口检查。README 只描述当前状态；这里保留历史证据，便于回溯某项行为是何时、如何验证的。
 
+## 2026-12-18 MCP 服务
+
+- `cargo test`：53 个单元测试（库 32、主程序 21）和 3 个真实 PTY 集成测试通过；fmt 与 `clippy --all-targets` 干净。新增 3 个测试覆盖握手与版本协商、通知不回复、工具清单、未知方法，以及各工具到控制请求的转换和结果文字（失败退出码、超时、截断、接口拒绝、终端未运行）。
+- 端到端实测：用脚本以 JSON-RPC 驱动 `ntctl mcp`，连接运行中的原生应用。
+  - `initialize` 返回客户端提出的协议版本；`tools/list` 返回 9 个工具。
+  - `terminal_open` 打开会话，侧栏名字取自客户端名 `claude-code`（由 `terminal_list` 的 `agent` 字段确认）。
+  - `terminal_run`：成功命令返回 `[exit 0 · 17ms · 目录]` 加输出；`ls /no-such-dir` 返回 exit 1 且不标记为工具错误；0.3 秒超时返回“still running”，其间再次 `terminal_run` 被拒绝并标记为错误，`terminal_wait` 随后返回 `late` 与 exit 0。
+  - `terminal_send` 写用户会话被拒绝；`terminal_history` 返回最近两条记录；`terminal_close` 关闭会话；关闭标准输入后进程以 0 退出。
+- **未验证**：没有在真实的 MCP 客户端（如 Claude Code）里注册并使用过，只用脚本模拟了客户端；协议版本直接沿用客户端提出的值，没有对照规范逐版本核对；`terminal_screen` 与 `terminal_interrupt` 只经单元测试和上一节的 `ntctl` 实测，没有经 MCP 路径单独跑。
+
 ## 2026-12-18 agent 接口：命令记录、控制接口与 ntctl
 
 - `cargo test`：50 个单元测试（库 29、主程序 21）和 3 个真实 PTY 集成测试通过；fmt 与 `clippy --all-targets` 干净。新增测试覆盖：命令记录（纯文字输出、进度条折叠、退格、全屏程序、超长输出截断、记录数上限、按序号取记录）；控制协议（`run` 写入并返回记录、多行命令的括号粘贴、超时返回部分输出、忙时拒绝、`wait`、非法请求）；以及经真实 Unix socket 的往返和目录 0700／socket 0600 的权限。
