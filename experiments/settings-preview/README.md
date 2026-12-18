@@ -4,7 +4,7 @@
 
 ## 运行
 
-从 Next Terminal 项目根目录进入本目录后运行：
+从 Kototerm 项目根目录进入本目录后运行：
 
 ```sh
 cd experiments/settings-preview

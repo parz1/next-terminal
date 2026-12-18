@@ -9,6 +9,8 @@ use alacritty_terminal::vte::ansi::Processor;
 
 pub const COLUMNS: u16 = 80;
 pub const ROWS: u16 = 24;
+/// 回看历史的行数上限。
+pub const HISTORY_LINES: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridSize {
@@ -59,7 +61,7 @@ fn new_terminal() -> Term<VoidListener> {
 pub fn with_listener<T: EventListener>(listener: T) -> Term<T> {
     // 缩放重排可能将内容推入历史，保留有限缓冲以免再次放大时丢失。
     let config = Config {
-        scrolling_history: 1000,
+        scrolling_history: HISTORY_LINES,
         ..Config::default()
     };
     Term::new(config, &GridSize::default(), listener)
