@@ -12,7 +12,7 @@ use alacritty_terminal::term::{TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, CursorShape as TermCursorShape, NamedColor};
 use gpui_kit::{
     App, BorderStyle, Bounds, Pixels, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle,
-    Window, fill, font, outline, point, px, size,
+    Window, fill, outline, point, px, size,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,10 +370,13 @@ pub fn paint(
         .cursor
         .filter(|cursor| cursor.shape == CursorShape::Block)
     {
-        window.paint_quad(fill(
-            cell_bounds(cursor.row, cursor.column, cursor.cells),
-            theme::color(cursor.color),
-        ));
+        window.paint_quad(
+            fill(
+                cell_bounds(cursor.row, cursor.column, cursor.cells),
+                theme::color(cursor.color),
+            )
+            .corner_radii(px(2.)),
+        );
     }
     for span in &frame.texts {
         let run = text_run(&span.text, &span.style, theme);
@@ -409,7 +412,7 @@ pub fn paint(
         match cursor.shape {
             CursorShape::Block => {}
             CursorShape::Hollow => {
-                window.paint_quad(outline(cell, color, BorderStyle::Solid));
+                window.paint_quad(outline(cell, color, BorderStyle::Solid).corner_radii(px(2.)));
             }
             CursorShape::Beam => {
                 window.paint_quad(fill(
@@ -491,7 +494,7 @@ pub fn shape_preedit(
 }
 
 pub fn text_run(text: &str, style: &TextStyle, theme: &Theme) -> TextRun {
-    let mut face = font(theme.mono_family);
+    let mut face = theme.mono_font();
     if style.bold {
         face = face.bold();
     }
@@ -543,7 +546,7 @@ mod tests {
 
     #[test]
     fn words_merge_into_one_span_and_spaces_split_them() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(20, 2, b"hello world\r\n  ls");
         let frame = layout(&terminal, &theme, None);
         assert_eq!(
@@ -562,7 +565,7 @@ mod tests {
 
     #[test]
     fn style_changes_split_spans_and_colors_resolve_from_theme() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(20, 1, b"ab\x1b[31mcd\x1b[1mef\x1b[0m");
         let frame = layout(&terminal, &theme, None);
         assert_eq!(texts(&frame), [(0, 0, "ab"), (0, 2, "cd"), (0, 4, "ef")]);
@@ -574,7 +577,7 @@ mod tests {
 
     #[test]
     fn wide_runs_merge_and_combining_cells_are_positioned_individually() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(20, 1, "ab中文cde\u{301}f".as_bytes());
         let frame = layout(&terminal, &theme, None);
         assert_eq!(
@@ -606,7 +609,7 @@ mod tests {
 
     #[test]
     fn backgrounds_merge_per_row_and_inverse_swaps_colors() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(10, 2, b"\x1b[44m   \x1b[0m x\r\n\x1b[7mab\x1b[0m");
         let frame = layout(&terminal, &theme, None);
         assert_eq!(
@@ -631,7 +634,7 @@ mod tests {
 
     #[test]
     fn underlined_spaces_are_drawn_and_decorations_are_kept() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(10, 1, b"\x1b[4ma b\x1b[0m \x1b[9mx\x1b[0m");
         let frame = layout(&terminal, &theme, None);
         assert_eq!(texts(&frame), [(0, 0, "a b"), (0, 4, "x")]);
@@ -641,7 +644,7 @@ mod tests {
 
     #[test]
     fn block_cursor_inverts_only_its_own_cell() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(10, 1, b"abc\x1b[2D");
         let frame = layout(&terminal, &theme, Some(CursorFocus::Focused));
         let cursor = frame.cursor.unwrap();
@@ -660,7 +663,7 @@ mod tests {
 
     #[test]
     fn program_cursor_shape_and_hidden_cursor_are_respected() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let beam = term(10, 1, b"\x1b[6 q");
         assert_eq!(
             layout(&beam, &theme, Some(CursorFocus::Focused))
@@ -681,7 +684,7 @@ mod tests {
     fn selection_paints_selected_cells_and_merges_across_text() {
         use alacritty_terminal::index::{Line, Side};
         use alacritty_terminal::selection::{Selection, SelectionType};
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let mut terminal = term(10, 1, b"hello");
         let mut selection = Selection::new(
             SelectionType::Simple,
@@ -704,7 +707,7 @@ mod tests {
 
     #[test]
     fn program_palette_overrides_theme_colors() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         let terminal = term(10, 1, b"\x1b]4;1;rgb:12/34/56\x07\x1b[31mx");
         let frame = layout(&terminal, &theme, None);
         assert_eq!(frame.texts[0].style.color, 0x123456);

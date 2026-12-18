@@ -13,11 +13,26 @@ mod view;
 use theme::Theme;
 use view::TerminalWindow;
 
+/// 载入系统“终端”应用附带的 SF Mono。文件不存在（系统版本不同）时保持默认字体。
+fn load_fonts(cx: &App) {
+    let fonts: Vec<_> = theme::SF_MONO_FILES
+        .iter()
+        .filter_map(|name| std::fs::read(format!("{}/{name}", theme::SF_MONO_DIRECTORY)).ok())
+        .map(std::borrow::Cow::Owned)
+        .collect();
+    if !fonts.is_empty()
+        && let Err(error) = cx.text_system().add_fonts(fonts)
+    {
+        eprintln!("载入 SF Mono 失败：{error:#}");
+    }
+}
+
 fn main() {
     // run 启动原生应用事件循环；窗口事件和绘制由 GPUI 调度。
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);
-        cx.set_global(Theme::ink());
+        cx.set_global(Theme::aizome());
+        load_fonts(cx);
         // macOS 关闭最后一个窗口通常不会退出应用，这里显式结束进程。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

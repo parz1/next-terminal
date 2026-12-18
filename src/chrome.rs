@@ -16,9 +16,27 @@ pub fn display_path(path: &str, home: Option<&str>) -> String {
     }
 }
 
+/// 把显示用的路径拆成（前面的目录，最后一段），标题栏里前者淡、后者亮。
+pub fn split_path(path: &str) -> (&str, &str) {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(index) if index + 1 < trimmed.len() => trimmed.split_at(index + 1),
+        _ => ("", path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_splits_before_last_segment() {
+        assert_eq!(split_path("~/work/app"), ("~/work/", "app"));
+        assert_eq!(split_path("~"), ("", "~"));
+        assert_eq!(split_path("/"), ("", "/"));
+        assert_eq!(split_path("/tmp"), ("/", "tmp"));
+        assert_eq!(split_path("~/a/"), ("~/", "a"));
+    }
 
     #[test]
     fn home_is_abbreviated_only_on_path_boundaries() {

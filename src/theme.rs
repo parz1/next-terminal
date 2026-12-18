@@ -1,6 +1,6 @@
 //! 界面设计令牌：颜色、字体与尺寸的唯一来源。视图和网格绘制都从这里取值，
 //! 不在组件里散落十六进制颜色或像素常量。以后接入设置页或浅色主题时只替换 Theme。
-use gpui_kit::{App, Global, Hsla, Rgba, rgb, rgba};
+use gpui_kit::{App, Font, FontFallbacks, Global, Hsla, Rgba, font, rgb, rgba};
 
 /// 终端网格颜色使用 0xRRGGBB，便于纯函数测试；只在绘制时转换为 GPUI 颜色。
 pub type Rgb = u32;
@@ -24,6 +24,10 @@ pub struct Metrics {
     pub title_height: f32,
     /// macOS 透明标题栏左侧为红绿灯按钮预留的宽度。
     pub title_inset: f32,
+    /// 侧栏出现时，终端所在的“纸面”左上角的圆角。
+    pub sheet_radius: f32,
+    /// 侧栏出现时纸面顶部的留白；没有侧栏时标题栏本身就是留白。
+    pub sheet_top: f32,
     /// 会话侧栏的宽度；只有一个会话时侧栏不出现。
     pub sidebar_width: f32,
     pub ui_text: f32,
@@ -33,6 +37,8 @@ pub struct Metrics {
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
     pub background: Rgb,
+    /// 侧栏和它上方标题栏的底色，比终端所在的纸面更深一层。
+    pub backdrop: Rgb,
     pub foreground: Rgb,
     /// 浮层（尺寸提示、回看位置、输入法组字）的底色。
     pub surface_raised: Rgb,
@@ -55,46 +61,62 @@ impl Theme {
         cx.global::<Theme>()
     }
 
-    /// 默认深色主题：接近中性的冷黑底色，界面本身不使用强调色，
-    /// 颜色只来自终端输出。
-    pub fn ink() -> Self {
+    /// 默认主题“藍染”：底色取自最深的靛染（褐色，かちいろ），文字是未漂白的
+    /// 纸白（生成り），光标是一枚朱印。其余颜色只表达状态，或来自终端输出。
+    pub fn aizome() -> Self {
         Self {
             mono_family: MONO_FAMILY,
             ui_family: UI_FAMILY,
             metrics: Metrics {
                 font_size: 13.0,
-                line_height: 18.0,
-                padding_x: 12.0,
-                padding_bottom: 10.0,
-                title_height: 38.0,
+                line_height: 20.0,
+                padding_x: 16.0,
+                padding_bottom: 12.0,
+                title_height: 40.0,
                 title_inset: if cfg!(target_os = "macos") {
                     78.0
                 } else {
                     12.0
                 },
-                sidebar_width: 208.0,
+                sheet_radius: 10.0,
+                sheet_top: 8.0,
+                sidebar_width: 216.0,
                 ui_text: 12.5,
                 ui_small: 11.0,
             },
             colors: Colors {
-                background: 0x121317,
-                foreground: 0xd5d8df,
-                surface_raised: 0x24262e,
-                border: 0x2c2f39,
-                text_muted: 0x8b90a0,
-                text_faint: 0x5a5f6e,
-                selection: 0x2c3b58,
-                cursor: 0xd5d8df,
-                cursor_text: 0x121317,
-                accent: 0x7da8f4,
-                success: 0x97cf7d,
-                danger: 0xe8697a,
+                background: 0x161a30,
+                backdrop: 0x0f1224,
+                foreground: 0xe3ded1,
+                surface_raised: 0x222746,
+                border: 0x2a3054,
+                text_muted: 0x9297b6,
+                text_faint: 0x5b6187,
+                selection: 0x30407a,
+                cursor: 0xf2603f,
+                cursor_text: 0x161a30,
+                accent: 0x7fb4f0,
+                success: 0x82cba0,
+                danger: 0xf2603f,
             },
+            // 紅、若竹、山吹、露草、藤、浅葱，在靛底上调到相近的明度。
             ansi: [
-                0x23252d, 0xe8697a, 0x97cf7d, 0xe5c384, 0x7da8f4, 0xb79bf0, 0x6cc5d6, 0xc3c7d1,
-                0x555a69, 0xf48b99, 0xb2e09a, 0xf1d7a2, 0xa1c1fa, 0xcdb7f7, 0x95dbe7, 0xf1f3f7,
+                0x262b4a, 0xef7180, 0x82cba0, 0xecc46c, 0x7fb4f0, 0xc0a5ea, 0x66c6cf, 0xcdc9bf,
+                0x5b6187, 0xf7939e, 0xa3dcb9, 0xf5d893, 0xa5cbf7, 0xd5c1f3, 0x92dbe2, 0xf6f2e7,
             ],
         }
+    }
+
+    /// 终端文字的字体：等宽字体加中文回退。回退里靠前的字体没装时自动用下一个。
+    pub fn mono_font(&self) -> Font {
+        let mut face = font(self.mono_family);
+        face.fallbacks = Some(FontFallbacks::from_fonts(
+            MONO_FALLBACKS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        ));
+        face
     }
 
     /// Alacritty 颜色索引：0–15 ANSI、16–231 色立方、232–255 灰阶，
@@ -123,14 +145,31 @@ impl Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::ink()
+        Self::aizome()
     }
 }
 
+// SF Mono 随系统的“终端”应用附带但没有注册为系统字体，启动时从那里载入（见 main）；
+// 载入失败时 GPUI 会退回系统默认字体。
 #[cfg(target_os = "macos")]
-const MONO_FAMILY: &str = "Menlo";
+const MONO_FAMILY: &str = "SF Mono";
 #[cfg(not(target_os = "macos"))]
 const MONO_FAMILY: &str = "DejaVu Sans Mono";
+
+/// 中文优先用霞鹜文楷等宽（装了的话），楷体笔画和靛底纸白的调子一致；否则是苹方。
+const MONO_FALLBACKS: &[&str] = &["LXGW WenKai Mono", "PingFang SC", "Menlo"];
+
+/// “终端”应用里 SF Mono 字体文件所在的目录。
+pub const SF_MONO_DIRECTORY: &str =
+    "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts";
+pub const SF_MONO_FILES: &[&str] = &[
+    "SF-Mono-Regular.otf",
+    "SF-Mono-RegularItalic.otf",
+    "SF-Mono-Medium.otf",
+    "SF-Mono-Semibold.otf",
+    "SF-Mono-Bold.otf",
+    "SF-Mono-BoldItalic.otf",
+];
 
 // 界面文字用系统字体，中文自动回退到苹方，比等宽字体里的中文回退更整齐。
 #[cfg(target_os = "macos")]
@@ -163,7 +202,7 @@ mod tests {
 
     #[test]
     fn palette_covers_named_and_cube_indices() {
-        let theme = Theme::ink();
+        let theme = Theme::aizome();
         assert_eq!(theme.indexed(1), theme.ansi[1]);
         assert_eq!(theme.indexed(16), 0x000000);
         assert_eq!(theme.indexed(231), 0xffffff);

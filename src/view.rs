@@ -1,5 +1,6 @@
 //! 终端窗口：标题栏、（多于一个会话时的）会话侧栏和当前会话的网格，以及 Cmd+P 总览。
 //! 会话本身在 `pane`，绘制细节在 `grid`，按键编码在 `keys`，颜色尺寸在 `theme`。
+use crate::chrome::split_path;
 use crate::grid::{self, CellMetrics, CursorFocus, GridMetrics};
 use crate::keys::{is_text_input, key_bytes, paste_bytes, scroll_lines, wheel_bytes};
 use crate::pane::{Lifecycle, Pane, Status};
@@ -12,8 +13,8 @@ use alacritty_terminal::term::{TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{ClearMode, Handler};
 use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, Div, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, UTF16Selection, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render,
+    UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use kototerm::control::{self, Backend};
 use kototerm::screen::GridSize;
@@ -988,24 +989,26 @@ fn status_color(status: Status, theme: &Theme) -> Rgb {
 }
 
 impl TerminalWindow {
-    fn status_dot(&self, status: Status) -> Div {
-        let dot = div().flex_shrink_0().size(px(7.)).rounded_full();
-        // 已结束的会话用空心圆，和“空闲”区分开。
+    /// 会话的状态标记：一枚竖着的小签。已结束的会话是空心的，和“空闲”区分开。
+    fn status_mark(&self, status: Status) -> Div {
+        let mark = div().flex_shrink_0().w(px(3.)).h(px(14.)).rounded_full();
         if status == Status::Ended {
-            dot.border_1()
+            mark.border_1()
                 .border_color(color(status_color(status, &self.theme)))
         } else {
-            dot.bg(color(status_color(status, &self.theme)))
+            mark.bg(color(status_color(status, &self.theme)))
         }
     }
 
-    /// 透明标题栏：正中显示当前目录，右端是新建会话的加号；
+    /// 透明标题栏：正中是当前目录，最后一段亮、前面的路径淡；右端是新建会话的加号。
     /// 侧栏收起而会话不止一个时，加号旁显示当前位置。
     fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = self.theme.metrics;
         let colors = self.theme.colors;
+        let active = window.is_window_active();
         let counter = (self.panes.len() > 1 && !self.sidebar_shown())
             .then(|| format!("{} / {}", self.active + 1, self.panes.len()));
+        let (parent, name) = split_path(&self.window_title);
         div()
             .relative()
             .h(px(metrics.title_height))
@@ -1015,23 +1018,43 @@ impl TerminalWindow {
             .items_center()
             .justify_center()
             .px(px(metrics.title_inset))
+            .font(self.theme.mono_font())
             .text_size(px(metrics.ui_text))
-            .text_color(color(if window.is_window_active() {
-                colors.text_muted
-            } else {
-                colors.text_faint
-            }))
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
                 if event.click_count == 2 {
                     window.titlebar_double_click();
                 }
                 cx.stop_propagation();
             })
-            .child(div().min_w_0().truncate().child(self.window_title.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(color(colors.text_faint))
+                            .child(parent.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color(if active {
+                                colors.foreground
+                            } else {
+                                colors.text_muted
+                            }))
+                            .child(name.to_owned()),
+                    ),
+            )
             .child(
                 div()
                     .absolute()
-                    .right(px(metrics.padding_x - 2.))
+                    .right(px(10.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -1045,10 +1068,11 @@ impl TerminalWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(22.))
-                            .rounded(px(6.))
+                            .size(px(24.))
+                            .rounded(px(7.))
                             .cursor_pointer()
-                            .text_size(px(15.))
+                            .font_family(self.theme.ui_family)
+                            .text_size(px(16.))
                             .hover(|style| {
                                 style
                                     .bg(color(colors.surface_raised))
@@ -1066,7 +1090,8 @@ impl TerminalWindow {
             )
     }
 
-    /// 会话侧栏：每行一个会话，色点表示状态，主标题是正在跑的命令或目录名。
+    /// 会话侧栏：每行一个会话，小签表示状态，主标题是正在跑的命令或目录名。
+    /// 侧栏和标题栏同在深一层的底色上，终端是浮在上面的一张纸。
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = self.theme.metrics;
         let colors = self.theme.colors;
@@ -1080,7 +1105,7 @@ impl TerminalWindow {
                 let detail = match (&pane.lifecycle, &pane.agent) {
                     (Lifecycle::Ended(reason), _) => reason.to_string(),
                     // 由其他程序打开的会话标出打开者，和用户自己的会话区分开。
-                    (_, Some(agent)) => format!("{agent} · {}", pane.directory(home)),
+                    (_, Some(agent)) => format!("{agent}  {}", pane.directory(home)),
                     _ => pane.directory(home),
                 };
                 let from_agent = pane.agent.is_some();
@@ -1089,26 +1114,29 @@ impl TerminalWindow {
                     .id(("session", pane.id))
                     .flex()
                     .items_center()
-                    .gap(px(9.))
-                    .h(px(42.))
-                    .px(px(10.))
-                    .rounded(px(7.))
+                    .gap(px(10.))
+                    .h(px(46.))
+                    .pl(px(10.))
+                    .pr(px(10.))
+                    .rounded(px(8.))
                     .cursor_pointer()
                     .when(active, |row| row.bg(color(colors.surface_raised)))
                     .when(!active, |row| {
-                        row.hover(|style| style.bg(tint(colors.surface_raised, 0.5)))
+                        row.hover(|style| style.bg(tint(colors.surface_raised, 0.45)))
                     })
-                    .child(self.status_dot(pane.status()))
+                    .child(self.status_mark(pane.status()))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(1.))
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .truncate()
+                                    .font(self.theme.mono_font())
+                                    .when(active, |title| title.font_weight(FontWeight::MEDIUM))
                                     .text_color(color(if active {
                                         colors.foreground
                                     } else {
@@ -1122,11 +1150,11 @@ impl TerminalWindow {
                                     div()
                                         .truncate()
                                         .text_size(px(metrics.ui_small))
-                                        .text_color(if from_agent {
-                                            tint(colors.accent, 0.75)
+                                        .text_color(color(if from_agent {
+                                            colors.accent
                                         } else {
-                                            tint(colors.text_faint, 1.0)
-                                        })
+                                            colors.text_faint
+                                        }))
                                         .child(detail),
                                 )
                             }),
@@ -1157,10 +1185,18 @@ impl TerminalWindow {
             .flex_col()
             .gap(px(2.))
             .px(px(8.))
-            .pb(px(metrics.padding_bottom))
-            .border_r_1()
-            .border_color(color(colors.border))
-            .children(rows)
+            .pt(px(metrics.sheet_top - 2.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .overflow_hidden()
+                    .children(rows),
+            )
             .child(self.sidebar_action(
                 "new-session",
                 "新会话",
@@ -1193,11 +1229,15 @@ impl TerminalWindow {
             .justify_between()
             .h(px(28.))
             .px(px(10.))
-            .rounded(px(7.))
+            .rounded(px(8.))
             .cursor_pointer()
             .text_size(px(metrics.ui_small))
             .text_color(color(colors.text_faint))
-            .hover(|style| style.bg(tint(colors.surface_raised, 0.5)))
+            .hover(|style| {
+                style
+                    .bg(tint(colors.surface_raised, 0.45))
+                    .text_color(color(colors.text_muted))
+            })
             .child(label)
             .child(shortcut)
             .on_mouse_down(
@@ -1213,6 +1253,7 @@ impl TerminalWindow {
     fn render_terminal(&self, cx: &mut Context<Self>) -> AnyElement {
         let metrics = self.theme.metrics;
         let colors = self.theme.colors;
+        let sheet = self.sidebar_shown();
         let area = div()
             .relative()
             .flex_1()
@@ -1220,6 +1261,12 @@ impl TerminalWindow {
             .h_full()
             .px(px(metrics.padding_x))
             .pb(px(metrics.padding_bottom))
+            .bg(color(colors.background))
+            // 侧栏出现时终端是一张压在深色底上的纸：左上角圆角，顶部留出一点空。
+            .when(sheet, |area| {
+                area.pt(px(metrics.sheet_top))
+                    .rounded_tl(px(metrics.sheet_radius))
+            })
             .overflow_hidden();
         let Some(pane) = self.pane() else {
             return area.into_any_element();
@@ -1312,7 +1359,7 @@ impl TerminalWindow {
             .when(offset > 0, |area| {
                 area.child(
                     self.overlay()
-                        .top(px(6.))
+                        .top(px(8.))
                         .right(px(metrics.padding_x + 8.))
                         .child(format!("↑ {offset}")),
                 )
@@ -1366,12 +1413,14 @@ impl TerminalWindow {
         let colors = self.theme.colors;
         div()
             .absolute()
-            .px(px(8.))
+            .px(px(9.))
             .py(px(3.))
-            .rounded(px(6.))
-            .bg(tint(colors.surface_raised, 0.92))
+            .rounded(px(7.))
+            .bg(color(colors.surface_raised))
             .border_1()
             .border_color(color(colors.border))
+            .shadow_lg()
+            .font(self.theme.mono_font())
             .text_size(px(metrics.ui_small))
             .text_color(color(colors.text_muted))
     }
@@ -1394,16 +1443,18 @@ impl TerminalWindow {
                 let directory = pane.directory(home);
                 div()
                     .id(("card", pane.id))
-                    .w(px(232.))
-                    .h(px(124.))
+                    .w(px(240.))
+                    .h(px(136.))
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .p(px(10.))
-                    .rounded(px(9.))
+                    .p(px(12.))
+                    .rounded(px(10.))
                     .bg(color(colors.background))
                     .border_1()
-                    .border_color(color(if chosen { colors.accent } else { colors.border }))
+                    // 选中的卡片用和光标同一枚朱色：它表示“你在这里”。
+                    .border_color(color(if chosen { colors.cursor } else { colors.border }))
+                    .when(chosen, |card| card.shadow_lg())
                     .cursor_pointer()
                     .overflow_hidden()
                     .child(
@@ -1411,12 +1462,14 @@ impl TerminalWindow {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(self.status_dot(pane.status()))
+                            .child(self.status_mark(pane.status()))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .font(self.theme.mono_font())
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(color(colors.foreground))
                                     .child(title.clone()),
                             )
@@ -1446,8 +1499,9 @@ impl TerminalWindow {
                             .flex()
                             .flex_col()
                             .justify_end()
-                            .font_family(self.theme.mono_family)
-                            .text_size(px(10.))
+                            .font(self.theme.mono_font())
+                            .text_size(px(10.5))
+                            .line_height(px(15.))
                             .text_color(color(colors.text_muted))
                             .children(preview.into_iter().map(|line| div().truncate().child(line))),
                     )
@@ -1478,7 +1532,7 @@ impl TerminalWindow {
             .justify_center()
             .pt(px(metrics.title_height + 28.))
             .px(px(28.))
-            .bg(tint(colors.background, 0.86))
+            .bg(tint(colors.backdrop, 0.9))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1499,18 +1553,19 @@ impl TerminalWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .h(px(36.))
-                            .px(px(12.))
-                            .rounded(px(9.))
+                            .h(px(40.))
+                            .px(px(14.))
+                            .rounded(px(10.))
                             .bg(color(colors.surface_raised))
                             .border_1()
                             .border_color(color(colors.border))
+                            .text_size(px(13.5))
                             .child(query)
                             .child(
                                 div()
                                     .text_size(px(metrics.ui_small))
                                     .text_color(color(colors.text_faint))
-                                    .child("↵ 切换 · ⌘T 新会话 · esc 关闭"),
+                                    .child("↵ 切换   ⌘T 新会话   esc 关闭"),
                             ),
                     )
                     .child(div().flex().flex_wrap().gap(px(12.)).children(cards).when(
@@ -1546,7 +1601,11 @@ impl Render for TerminalWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(color(colors.background))
+            .bg(color(if self.sidebar_shown() {
+                colors.backdrop
+            } else {
+                colors.background
+            }))
             .text_color(color(colors.foreground))
             .font_family(self.theme.ui_family)
             .text_size(px(self.theme.metrics.ui_text))
@@ -1598,10 +1657,14 @@ fn available_grid_size(
     sidebar: bool,
 ) -> GridSize {
     let viewport = window.viewport_size();
-    let sidebar = if sidebar { metrics.sidebar_width } else { 0.0 };
+    let (sidebar, top) = if sidebar {
+        (metrics.sidebar_width, metrics.sheet_top)
+    } else {
+        (0.0, 0.0)
+    };
     GridSize::from_pixels(
         f32::from(viewport.width) - metrics.padding_x * 2.0 - sidebar,
-        f32::from(viewport.height) - metrics.title_height - metrics.padding_bottom,
+        f32::from(viewport.height) - metrics.title_height - metrics.padding_bottom - top,
         f32::from(cell_width),
         metrics.line_height,
     )
