@@ -173,7 +173,7 @@ impl SettingsPreview {
                     .border_color(rgb(if self.dark { 0x30333a } else { 0xe8e6e0 }))
                     .text_size(px(12.))
                     .text_color(rgb(muted))
-                    .child("Next Terminal")
+                    .child("Kototerm")
                     .child("预览"),
             )
             .child(
@@ -188,7 +188,7 @@ impl SettingsPreview {
                     .child(
                         div()
                             .text_color(rgb(muted))
-                            .child("~/Projects/Next/next-terminal"),
+                            .child("~/Projects/Next/kototerm"),
                     )
                     .child(div().child("❯ cargo test"))
                     .child(div().h(px(14.)))
@@ -263,7 +263,7 @@ impl Render for SettingsPreview {
                         div()
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Next Terminal"),
+                            .child("Kototerm"),
                     )
                     .child(div().text_size(px(12.)).text_color(muted).child("设置样板"))
                     .child(div().h(px(24.)))
@@ -443,7 +443,7 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(960.), px(560.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Next Terminal · 外观样板".into()),
+                        title: Some("Kototerm · 外观样板".into()),
                         ..Default::default()
                     }),
                     ..Default::default()

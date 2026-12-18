@@ -33,7 +33,7 @@ fn main() {
                 window_min_size: Some(size(px(480.0), px(320.0))),
                 // 透明标题栏让终端背景延伸到窗口顶部；红绿灯按钮与自绘标题垂直居中。
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Next Terminal".into()),
+                    title: Some("Kototerm".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.0), px(13.0))),
                 }),

@@ -281,7 +281,7 @@ fn run_session(
     });
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    command.env("TERM_PROGRAM", "NextTerminal");
+    command.env("TERM_PROGRAM", "Kototerm");
     for (name, value) in environment {
         command.env(name, value);
     }

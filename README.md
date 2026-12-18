@@ -1,4 +1,4 @@
-# Next Terminal（暂定名）
+# Kototerm
 
 自用优先的 Rust 原生终端，先在 macOS 上做出日常可用的基础功能，再根据实际工作需要扩展。减少对付费工具的依赖，同时控制开发与维护成本。
 
@@ -33,7 +33,7 @@
 - 控制接口只在有 zsh 集成的会话里知道命令何时结束；其他 shell 和 SSH 之后的远程命令只能用 `send` 和 `screen` 直接读写。多行命令的记录只保留第一行作为命令文字。MCP 服务只提供工具，没有资源和通知：后台命令结束时不会主动告诉 agent，需要它自己 `terminal_wait`。
 - 当前目录只在集成的 zsh 中跟随 `cd`；其他 shell、SSH 和嵌套 shell 显示启动目录。
 - OSC 52 剪贴板、颜色查询和扩展键盘协议未处理。
-- 平台相关代码仅支持 macOS。强制杀死应用可能留下 `/tmp/next-terminal-zsh-*` 临时目录。
+- 平台相关代码仅支持 macOS。强制杀死应用可能留下 `/tmp/kototerm-zsh-*` 临时目录。
 
 ## 运行
 
@@ -69,31 +69,31 @@ cargo run --example pty_roundtrip
 
 编码 agent 自带的 shell 工具每次执行都是一个看不见的子进程。让它改用这个终端，你能在侧栏里看到它开了哪些会话、正在跑什么、哪条失败了，随时切过去看或接手；它拿到的也不是一屏字符，而是每条命令的输出文字和退出码。
 
-`cargo build` 会同时生成命令行客户端 `target/debug/ntctl`：
+`cargo build` 会同时生成命令行客户端 `target/debug/kotoctl`：
 
 ```bash
-ntctl open --name claude --cwd ~/project    # 新开一个会话，返回编号，例如 1
-ntctl run 1 -- cargo test                   # 执行并等待结束，返回 JSON
-ntctl run 1 --text -- cargo test            # 只打印输出，并沿用命令的退出码
-ntctl run 1 --timeout 5 -- npm run dev      # 超时只是不再等，命令继续运行
-ntctl wait 1                                # 等正在运行的命令结束
-ntctl send 1 --enter y                      # 回答交互式程序
-ntctl interrupt 1                           # Ctrl+C
-ntctl screen 1                              # 当前屏幕上的文字
-ntctl history 1 --limit 5                   # 最近的命令记录
-ntctl list                                  # 所有会话及其状态
-ntctl close 1
+kotoctl open --name claude --cwd ~/project    # 新开一个会话，返回编号，例如 1
+kotoctl run 1 -- cargo test                   # 执行并等待结束，返回 JSON
+kotoctl run 1 --text -- cargo test            # 只打印输出，并沿用命令的退出码
+kotoctl run 1 --timeout 5 -- npm run dev      # 超时只是不再等，命令继续运行
+kotoctl wait 1                                # 等正在运行的命令结束
+kotoctl send 1 --enter y                      # 回答交互式程序
+kotoctl interrupt 1                           # Ctrl+C
+kotoctl screen 1                              # 当前屏幕上的文字
+kotoctl history 1 --limit 5                   # 最近的命令记录
+kotoctl list                                  # 所有会话及其状态
+kotoctl close 1
 ```
 
 ### 作为 MCP 工具
 
-`ntctl mcp` 是一个走标准输入输出的 MCP 服务，把上面的操作变成 agent 可以直接调用的工具：`terminal_open`、`terminal_run`、`terminal_wait`、`terminal_send`、`terminal_interrupt`、`terminal_screen`、`terminal_history`、`terminal_list`、`terminal_close`。以 Claude Code 为例，在项目里注册（路径换成你机器上 `ntctl` 的绝对路径）：
+`kotoctl mcp` 是一个走标准输入输出的 MCP 服务，把上面的操作变成 agent 可以直接调用的工具：`terminal_open`、`terminal_run`、`terminal_wait`、`terminal_send`、`terminal_interrupt`、`terminal_screen`、`terminal_history`、`terminal_list`、`terminal_close`。以 Claude Code 为例，在项目里注册（路径换成你机器上 `kotoctl` 的绝对路径）：
 
 ```bash
-claude mcp add next-terminal -- /绝对路径/target/debug/ntctl mcp
+claude mcp add kototerm -- /绝对路径/target/debug/kotoctl mcp
 ```
 
-其他支持 MCP 的客户端在各自的配置里把命令设为 `ntctl`、参数设为 `mcp` 即可。会话在侧栏里显示的名字默认取客户端的名字。终端没有运行时工具调用会报错说明，重新打开终端后不需要重启 agent。
+其他支持 MCP 的客户端在各自的配置里把命令设为 `kotoctl`、参数设为 `mcp` 即可。会话在侧栏里显示的名字默认取客户端的名字。终端没有运行时工具调用会报错说明，重新打开终端后不需要重启 agent。
 
 `terminal_run` 返回给模型的是一段文字，第一行是结果，后面是输出：
 
@@ -133,7 +133,7 @@ ls: /no-such-dir: No such file or directory
 - 会话在后台打开，不会抢走你正在看的会话。
 - 会话正在运行命令时 `run` 直接报错而不是排队；用 `wait` 等它结束。
 - 输出是去掉颜色等控制序列后的文字，进度条只保留最后一次；超过 256 KiB 时保留末尾并标记 `truncated`。全屏程序（vim、less）的画面不计入输出，记录会标记 `fullscreen`。每个会话保留最近 200 条记录。
-- 接口是一个 Unix socket，位于 `~/Library/Application Support/NextTerminal/`，目录和 socket 只有当前用户可以访问，不监听网络。会话里的程序可以从环境变量 `NEXT_TERMINAL_SOCKET` 和 `NEXT_TERMINAL_SESSION` 得到接口位置和自己的会话编号。协议是一行一个 JSON，见 [架构说明](docs/architecture.md)。
+- 接口是一个 Unix socket，位于 `~/Library/Application Support/Kototerm/`，目录和 socket 只有当前用户可以访问，不监听网络。会话里的程序可以从环境变量 `KOTOTERM_SOCKET` 和 `KOTOTERM_SESSION` 得到接口位置和自己的会话编号。协议是一行一个 JSON，见 [架构说明](docs/architecture.md)。
 
 ## 实现
 
@@ -152,7 +152,7 @@ ls: /no-such-dir: No such file or directory
 | `src/shell_observer.rs` | 从输出流中解析 OSC 133、OSC 7 和命令文字，保存命令状态、退出码和当前目录，并把每条命令的输出整理成记录 |
 | `src/control.rs` | 本地控制接口：Unix socket 服务、协议，以及由轮询组合出的 `run` 和 `wait` |
 | `src/mcp.rs` | MCP 服务：把控制接口的操作转换成工具，并把结果写成模型好读的文字 |
-| `src/bin/ntctl.rs` | 控制接口的命令行客户端；`ntctl mcp` 以 MCP 服务方式运行 |
+| `src/bin/kotoctl.rs` | 控制接口的命令行客户端；`kotoctl mcp` 以 MCP 服务方式运行 |
 | `src/zsh_startup.rs` | 会话私有启动文件、恢复用户配置目录、首个提示符加载内嵌脚本 |
 | `scripts/zsh-integration.zsh` | zsh 的 preexec／precmd hook，发出 OSC 133、OSC 7 和命令文字 |
 | `tests/interactive_pty.rs` | 真实 shell 的连续输入输出、尺寸通知、命令通知与退出回收测试 |

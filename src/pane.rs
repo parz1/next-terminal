@@ -9,9 +9,9 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Processor;
 use gpui_kit::SharedString;
-use next_terminal::pty::{Event, Input, Session};
-use next_terminal::screen::GridSize;
-use next_terminal::shell_observer::{ShellMark, ShellObserver, ShellState};
+use kototerm::pty::{Event, Input, Session};
+use kototerm::screen::GridSize;
+use kototerm::shell_observer::{ShellMark, ShellObserver, ShellState};
 use std::path::PathBuf;
 
 // 光标位置查询等控制序列的回复必须回到同一个 PTY。
@@ -96,8 +96,7 @@ impl Pane {
                 (pane, None)
             }
             Ok((session, events)) => {
-                let mut terminal =
-                    next_terminal::screen::with_listener(Replies(session.input.clone()));
+                let mut terminal = kototerm::screen::with_listener(Replies(session.input.clone()));
                 terminal.resize(size);
                 pane.terminal = Some(terminal);
                 pane.session = Some(session);

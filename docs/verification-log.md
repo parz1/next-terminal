@@ -2,6 +2,16 @@
 
 按时间倒序保存每轮的测试与原生窗口检查。README 只描述当前状态；这里保留历史证据，便于回溯某项行为是何时、如何验证的。
 
+## 2026-12-18 改名为 Kototerm
+
+项目从暂定名 Next Terminal 改为 Kototerm。本节之前的记录保留当时的名字：`next-terminal`、`ntctl`、`NEXT_TERMINAL_*`、`NextTerminalPreview` 分别对应现在的 `kototerm`、`kotoctl`、`KOTOTERM_*`、`KototermPreview`。
+
+- 改动范围：包名与可执行文件、命令行客户端、环境变量、`TERM_PROGRAM`、socket 目录（`~/Library/Application Support/Kototerm/`）、MCP 服务名、私有 OSC 777 的标识、zsh 集成里的函数名，以及 README 和架构说明。MCP 工具名（`terminal_*`）不变。
+- 查重（2026-12-18）：crates.io、npm、PyPI、Homebrew、GitHub 仓库与用户名均无 kototerm；`kototerm.com` 未注册。未查商标，其他后缀的域名只确认了没有解析记录。
+- `cargo test`：53 个单元测试和 3 个真实 PTY 集成测试通过；fmt、`clippy --all-targets` 和 `zsh -n` 干净。
+- 用新的预览应用实测：`kotoctl open`／`run` 正常，会话内 `TERM_PROGRAM=Kototerm`、`KOTOTERM_SESSION` 与 `KOTOTERM_SOCKET` 正确且旧变量不存在，失败命令的退出码照常返回；`kotoctl mcp` 握手返回服务名 `kototerm`。
+- **未验证**：`experiments/settings-preview` 只改了包名和界面文字，它的依赖不在本机缓存里，改名后没有编译过。仓库目录和 GitHub 仓库名没有改。
+
 ## 2026-12-18 MCP 服务
 
 - `cargo test`：53 个单元测试（库 32、主程序 21）和 3 个真实 PTY 集成测试通过；fmt 与 `clippy --all-targets` 干净。新增 3 个测试覆盖握手与版本协商、通知不回复、工具清单、未知方法，以及各工具到控制请求的转换和结果文字（失败退出码、超时、截断、接口拒绝、终端未运行）。

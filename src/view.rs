@@ -15,8 +15,8 @@ use gpui_kit::{
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, UTF16Selection, Window,
     canvas, div, fill, point, prelude::*, px, size,
 };
-use next_terminal::control::{self, Backend};
-use next_terminal::screen::GridSize;
+use kototerm::control::{self, Backend};
+use kototerm::screen::GridSize;
 use serde_json::{Value, json};
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -123,13 +123,7 @@ impl TerminalWindow {
             resized_at: None,
             control,
         };
-        view.open_pane(
-            next_terminal::pty::launch_directory(),
-            None,
-            true,
-            window,
-            cx,
-        );
+        view.open_pane(kototerm::pty::launch_directory(), None, true, window, cx);
         if let Some(calls) = calls {
             view.serve_control(calls, window, cx);
         }
@@ -236,7 +230,7 @@ impl TerminalWindow {
     fn handle_events(
         &mut self,
         id: usize,
-        batch: Vec<next_terminal::pty::Event>,
+        batch: Vec<kototerm::pty::Event>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -297,7 +291,7 @@ impl TerminalWindow {
         // 新会话沿用当前会话所在的目录。
         let directory = self
             .pane()
-            .map_or_else(next_terminal::pty::launch_directory, Pane::cwd);
+            .map_or_else(kototerm::pty::launch_directory, Pane::cwd);
         self.switcher = None;
         self.open_pane(directory, None, true, window, cx);
     }
@@ -460,7 +454,7 @@ impl TerminalWindow {
                 let directory = match request["cwd"].as_str() {
                     Some(path) if std::path::Path::new(path).is_dir() => path.into(),
                     Some(path) => return Err(format!("目录不存在：{path}")),
-                    None => next_terminal::pty::launch_directory(),
+                    None => kototerm::pty::launch_directory(),
                 };
                 let name: String = request["name"]
                     .as_str()

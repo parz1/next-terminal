@@ -16,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// 会话里的程序通过这个环境变量找到控制接口。
-pub const SOCKET_ENV: &str = "NEXT_TERMINAL_SOCKET";
+pub const SOCKET_ENV: &str = "KOTOTERM_SOCKET";
 /// 会话自己的编号。
-pub const SESSION_ENV: &str = "NEXT_TERMINAL_SESSION";
+pub const SESSION_ENV: &str = "KOTOTERM_SESSION";
 
 /// `run` 默认等待命令结束的时间与上限。
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,7 +34,7 @@ pub trait Backend: Send + Sync + 'static {
 /// 控制接口的 socket 所在目录：只有当前用户可以进入。
 pub fn socket_directory() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/NextTerminal"))
+    Some(PathBuf::from(home).join("Library/Application Support/Kototerm"))
 }
 
 pub fn socket_path(pid: u32) -> Option<PathBuf> {

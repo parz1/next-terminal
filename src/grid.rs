@@ -523,7 +523,7 @@ mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
     use alacritty_terminal::vte::ansi::Processor;
-    use next_terminal::screen::{GridSize, with_listener};
+    use kototerm::screen::{GridSize, with_listener};
 
     fn term(columns: u16, rows: u16, bytes: &[u8]) -> Term<VoidListener> {
         let mut terminal = with_listener(VoidListener);

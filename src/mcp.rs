@@ -39,7 +39,7 @@ fn tools() -> Value {
     json!([
         tool(
             "terminal_open",
-            "Open a new shell session in the user's Next Terminal window and return its id. The session appears in the user's sidebar, so they can watch what you run and take over. Open one session and reuse it; open more only for things that must run at the same time (a dev server, a watcher).",
+            "Open a new shell session in the user's Kototerm window and return its id. The session appears in the user's sidebar, so they can watch what you run and take over. Open one session and reuse it; open more only for things that must run at the same time (a dev server, a watcher).",
             json!({
                 "cwd": {"type": "string", "description": "Absolute path of the starting directory. Defaults to the user's home directory."},
                 "name": {"type": "string", "description": "Short label shown next to the session. Defaults to your client name."},
@@ -181,8 +181,8 @@ impl Server {
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "next-terminal", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Run shell commands in the user's Next Terminal window instead of a hidden subprocess: the user sees your sessions in their sidebar. Call terminal_open once, then terminal_run with the returned session id. You can read every session but only type into sessions you opened.",
+                    "serverInfo": {"name": "kototerm", "version": env!("CARGO_PKG_VERSION")},
+                    "instructions": "Run shell commands in the user's Kototerm window instead of a hidden subprocess: the user sees your sessions in their sidebar. Call terminal_open once, then terminal_run with the returned session id. You can read every session but only type into sessions you opened.",
                 }))
             }
             "ping" => Ok(json!({})),
@@ -431,7 +431,7 @@ mod tests {
             .handle(
                 &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                         "params": {"name": "terminal_list", "arguments": {}}}),
-                &|_| Err("Next Terminal is not running".into()),
+                &|_| Err("Kototerm is not running".into()),
             )
             .unwrap();
         assert_eq!(response["result"]["isError"], true);

@@ -1,9 +1,9 @@
 [package]
-name = "next-terminal"
+name = "kototerm"
 version = "0.1.0"
 edition = "2024"
 publish = false
-default-run = "next-terminal"
+default-run = "kototerm"
 
 [dependencies]
 alacritty_terminal = "=0.26.0"

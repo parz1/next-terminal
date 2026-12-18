@@ -1,15 +1,15 @@
-//! ntctl：Next Terminal 控制接口的命令行客户端，供脚本和编码 agent 使用。
+//! kotoctl：Kototerm 控制接口的命令行客户端，供脚本和编码 agent 使用。
 //! 每个子命令对应一个请求，结果以 JSON 打印到标准输出。
-use next_terminal::control;
+use kototerm::control;
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-ntctl：从命令行或 agent 使用 Next Terminal
+kotoctl：从命令行或 agent 使用 Kototerm
 
-用法：ntctl [--socket 路径] <命令> [参数]
+用法：kotoctl [--socket 路径] <命令> [参数]
 
   list                              列出所有会话
   open [--cwd 目录] [--name 名字]   新开一个由你控制的会话，返回会话编号
@@ -27,13 +27,13 @@ ntctl：从命令行或 agent 使用 Next Terminal
 
 你可以读取所有会话，但只能向自己用 open 打开的会话输入或把它关闭。
 --text 只打印命令输出，并以命令的退出码退出。
-未指定 --socket 时使用环境变量 NEXT_TERMINAL_SOCKET，否则连接正在运行的 Next Terminal。";
+未指定 --socket 时使用环境变量 KOTOTERM_SOCKET，否则连接正在运行的 Kototerm。";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("ntctl: {error}");
+            eprintln!("kotoctl: {error}");
             ExitCode::from(2)
         }
     }
@@ -151,7 +151,7 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
         "close" => json!({"op": "close", "session": session(&mut arguments)?}),
         other => {
             return Err(format!(
-                "未知的命令 {other:?}。运行 ntctl --help 查看用法。"
+                "未知的命令 {other:?}。运行 kotoctl --help 查看用法。"
             ));
         }
     };
@@ -160,11 +160,11 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
     }
     let socket = socket
         .or_else(control::discover)
-        .ok_or("没有找到正在运行的 Next Terminal")?;
+        .ok_or("没有找到正在运行的 Kototerm")?;
     let reply = control::request(&socket, &request)
         .map_err(|error| format!("无法连接 {}：{error}", socket.display()))?;
     if reply["ok"] != Value::Bool(true) {
-        eprintln!("ntctl: {}", reply["error"].as_str().unwrap_or("请求失败"));
+        eprintln!("kotoctl: {}", reply["error"].as_str().unwrap_or("请求失败"));
         return Ok(ExitCode::FAILURE);
     }
     if !text_only {
@@ -184,7 +184,7 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
         println!("{output}");
     }
     if reply["timed_out"] == Value::Bool(true) {
-        eprintln!("ntctl: 等待超时，命令仍在运行");
+        eprintln!("kotoctl: 等待超时，命令仍在运行");
         return Ok(ExitCode::from(124));
     }
     Ok(match reply["record"]["exit_code"].as_u64() {
@@ -196,14 +196,14 @@ fn run(mut arguments: Vec<String>) -> Result<ExitCode, String> {
 /// 作为 MCP 服务运行：从标准输入逐行读 JSON-RPC 消息，回复写到标准输出。
 /// 每次工具调用时才去找终端，所以终端重启后不需要重启这个进程。
 fn serve_mcp(socket: Option<PathBuf>) -> Result<ExitCode, String> {
-    let mut server = next_terminal::mcp::Server::default();
+    let mut server = kototerm::mcp::Server::default();
     let transport = |request: &Value| -> Result<Value, String> {
         let socket = socket
             .clone()
             .or_else(control::discover)
-            .ok_or("Next Terminal is not running. Ask the user to open it, then try again.")?;
+            .ok_or("Kototerm is not running. Ask the user to open it, then try again.")?;
         control::request(&socket, request)
-            .map_err(|error| format!("Cannot reach Next Terminal: {error}"))
+            .map_err(|error| format!("Cannot reach Kototerm: {error}"))
     };
     let mut output = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {

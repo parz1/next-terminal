@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 
-use next_terminal::pty::{Event, Session};
+use kototerm::pty::{Event, Session};
 use std::time::{Duration, Instant};
 
 fn wait_for(events: &async_channel::Receiver<Event>, marker: &str) {
@@ -60,7 +60,7 @@ fn real_shell_accepts_multiple_commands_and_exits() {
 
 #[test]
 fn resizing_updates_tty_size_and_notifies_the_shell() {
-    use next_terminal::screen::GridSize;
+    use kototerm::screen::GridSize;
     let (session, events) = Session::start_with_size(GridSize {
         columns: 40,
         rows: 8,
@@ -109,7 +109,7 @@ fn resizing_updates_tty_size_and_notifies_the_shell() {
 
 #[test]
 fn zsh_notifications_report_command_lifecycle() {
-    use next_terminal::shell_observer::{ShellMark, ShellObserver};
+    use kototerm::shell_observer::{ShellMark, ShellObserver};
 
     let (session, events) = Session::start().unwrap();
     let mut observer = ShellObserver::default();

@@ -172,7 +172,7 @@ impl ShellObserver {
                     return;
                 }
                 // 集成脚本在命令开始前报告命令文字；只用于会话列表显示。
-                if let [b"777", b"next-terminal", b"cmd", text] = params {
+                if let [b"777", b"kototerm", b"cmd", text] = params {
                     self.0.command = percent_decode(text)
                         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                         .filter(|text| !text.trim().is_empty());
@@ -369,21 +369,21 @@ mod tests {
     fn running_command_text_is_reported_until_the_next_prompt() {
         let mut observer = ShellObserver::default();
         observer.advance(
-            b"\x1b]777;next-terminal;cmd;tail%20-f%20%E6%97%A5%E5%BF%97.log\x07\x1b]133;C\x07",
+            b"\x1b]777;kototerm;cmd;tail%20-f%20%E6%97%A5%E5%BF%97.log\x07\x1b]133;C\x07",
             |_| {},
         );
         assert_eq!(observer.state(), ShellState::Running);
         assert_eq!(observer.command(), Some("tail -f 日志.log"));
         // 被截断的多字节字符不让整条命令丢失；空命令和非法编码不显示。
-        observer.advance(b"\x1b]777;next-terminal;cmd;ab%E6\x07", |_| {});
+        observer.advance(b"\x1b]777;kototerm;cmd;ab%E6\x07", |_| {});
         assert_eq!(observer.command(), Some("ab\u{fffd}"));
-        observer.advance(b"\x1b]777;next-terminal;cmd;%20\x07", |_| {});
+        observer.advance(b"\x1b]777;kototerm;cmd;%20\x07", |_| {});
         assert_eq!(observer.command(), None);
-        observer.advance(b"\x1b]777;next-terminal;cmd;ls\x07", |_| {});
-        observer.advance(b"\x1b]777;next-terminal;cmd;%zz\x07", |_| {});
+        observer.advance(b"\x1b]777;kototerm;cmd;ls\x07", |_| {});
+        observer.advance(b"\x1b]777;kototerm;cmd;%zz\x07", |_| {});
         assert_eq!(observer.command(), None);
         observer.advance(
-            b"\x1b]777;next-terminal;cmd;ls\x07\x1b]133;D;0\x07\x1b]133;A\x07",
+            b"\x1b]777;kototerm;cmd;ls\x07\x1b]133;D;0\x07\x1b]133;A\x07",
             |_| {},
         );
         assert_eq!(observer.command(), None);
@@ -391,7 +391,7 @@ mod tests {
 
     fn command(observer: &mut ShellObserver, text: &str, output: &[u8], exit: u8) {
         observer.advance(
-            format!("\x1b]777;next-terminal;cmd;{text}\x07\x1b]133;C\x07").as_bytes(),
+            format!("\x1b]777;kototerm;cmd;{text}\x07\x1b]133;C\x07").as_bytes(),
             |_| {},
         );
         observer.advance(output, |_| {});
@@ -432,10 +432,7 @@ mod tests {
     #[test]
     fn running_command_exposes_output_so_far_and_progress_lines_collapse() {
         let mut observer = ShellObserver::default();
-        observer.advance(
-            b"\x1b]777;next-terminal;cmd;build\x07\x1b]133;C\x07",
-            |_| {},
-        );
+        observer.advance(b"\x1b]777;kototerm;cmd;build\x07\x1b]133;C\x07", |_| {});
         observer.advance(b"10%\r50%\r100%\r\nab\x08c\r\nlast", |_| {});
         let running = &observer.records(10)[0];
         assert!(running.running);
@@ -510,7 +507,7 @@ mod tests {
     fn ordinary_output_and_unrelated_or_invalid_osc_do_not_create_marks() {
         let mut observer = ShellObserver::default();
         let mut marks = Vec::new();
-        observer.advance(b"133;A hello\x1b]0;title\x07\x1b]133;B\x07\x1b]133;D;no\x07\x1b]133;D;256\x07\x1b]133;A;extra\x07\x1b]777;next-terminal;zle;1;start;1\x07", |mark| marks.push(mark));
+        observer.advance(b"133;A hello\x1b]0;title\x07\x1b]133;B\x07\x1b]133;D;no\x07\x1b]133;D;256\x07\x1b]133;A;extra\x07\x1b]777;kototerm;zle;1;start;1\x07", |mark| marks.push(mark));
         assert!(marks.is_empty());
         assert_eq!(observer.state(), ShellState::Unknown);
         observer.advance(b"\x1b]133;D\x1b\\", |mark| marks.push(mark));
