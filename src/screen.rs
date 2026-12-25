@@ -3,9 +3,10 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{EventListener, VoidListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::Config;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::term::{Config, Osc52};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub const COLUMNS: u16 = 80;
 pub const ROWS: u16 = 24;
@@ -62,9 +63,29 @@ pub fn with_listener<T: EventListener>(listener: T) -> Term<T> {
     // 缩放重排可能将内容推入历史，保留有限缓冲以免再次放大时丢失。
     let config = Config {
         scrolling_history: HISTORY_LINES,
+        // 默认是一条细竖线；程序可以改成方块或下划线。
+        default_cursor_style: CursorStyle {
+            shape: CursorShape::Beam,
+            blinking: false,
+        },
+        // 程序请求后才生效；让 Shift+回车等组合键能和单独的按键区分开。
+        kitty_keyboard: true,
+        // 程序可以写剪贴板，不能读：读取会把剪贴板内容交给远程主机。
+        osc52: Osc52::OnlyCopy,
         ..Config::default()
     };
     Term::new(config, &GridSize::default(), listener)
+}
+
+/// 解析一批输出。alacritty_terminal 0.26 在键盘模式栈超过 4096 层时会 panic（误从标题栈
+/// 移除元素），一个恶意文件就能让所有会话一起退出。这里把 panic 限制在这一批输出里：
+/// 丢弃剩余字节，清空键盘模式栈后继续。
+pub fn advance<T: EventListener>(processor: &mut Processor, terminal: &mut Term<T>, bytes: &[u8]) {
+    let result = catch_unwind(AssertUnwindSafe(|| processor.advance(terminal, bytes)));
+    if result.is_err() {
+        *processor = Processor::default();
+        processor.advance(terminal, b"\x1b[<65535u");
+    }
 }
 
 pub fn parse(bytes: &[u8]) -> Term<VoidListener> {
@@ -309,5 +330,69 @@ mod tests {
             );
             assert_eq!(terminal.grid().cursor.point, Point::new(Line(0), Column(4)));
         }
+    }
+
+    /// 记录解析过程中终端发出的回复和剪贴板请求。
+    #[derive(Clone, Default)]
+    struct Recorder(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl EventListener for Recorder {
+        fn send_event(&self, event: alacritty_terminal::event::Event) {
+            self.0.borrow_mut().push(format!("{event:?}"));
+        }
+    }
+
+    #[test]
+    fn keyboard_protocol_is_advertised_and_follows_the_program() {
+        use alacritty_terminal::term::TermMode;
+        let events = Recorder::default();
+        let mut terminal = with_listener(events.clone());
+        let mut processor = Processor::default();
+        advance(&mut processor, &mut terminal, b"\x1b[?u\x1b[>5u\x1b[?u");
+        assert_eq!(
+            *events.0.borrow(),
+            ["PtyWrite(\x1b[?0u)", "PtyWrite(\x1b[?5u)"]
+        );
+        assert!(terminal.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        advance(&mut processor, &mut terminal, b"\x1b[<u");
+        assert!(
+            !terminal
+                .mode()
+                .intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
+        );
+    }
+
+    #[test]
+    fn programs_can_write_the_clipboard_but_not_read_it() {
+        let events = Recorder::default();
+        let mut terminal = with_listener(events.clone());
+        let mut processor = Processor::default();
+        // 第二条是 tmux 的写法：不指明剪贴板。
+        advance(
+            &mut processor,
+            &mut terminal,
+            b"\x1b]52;c;5Lit5paH\x07\x1b]52;;aGk=\x1b\\\x1b]52;c;?\x07",
+        );
+        assert_eq!(
+            *events.0.borrow(),
+            [
+                "ClipboardStore(Clipboard, 中文)",
+                "ClipboardStore(Clipboard, hi)"
+            ]
+        );
+    }
+
+    #[test]
+    fn overflowing_the_keyboard_mode_stack_does_not_end_the_terminal() {
+        use alacritty_terminal::term::TermMode;
+        let mut terminal = new_terminal();
+        let mut processor = Processor::default();
+        advance(&mut processor, &mut terminal, &b"\x1b[>1u".repeat(5000));
+        assert!(
+            !terminal
+                .mode()
+                .intersects(TermMode::KITTY_KEYBOARD_PROTOCOL)
+        );
+        advance(&mut processor, &mut terminal, b"ok");
+        assert_eq!(terminal.grid()[Line(0)][Column(0)].c, 'o');
     }
 }

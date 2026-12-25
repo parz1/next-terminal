@@ -24,11 +24,7 @@ pub struct Metrics {
     pub title_height: f32,
     /// macOS 透明标题栏左侧为红绿灯按钮预留的宽度。
     pub title_inset: f32,
-    /// 侧栏出现时，终端所在的“纸面”左上角的圆角。
-    pub sheet_radius: f32,
-    /// 侧栏出现时纸面顶部的留白；没有侧栏时标题栏本身就是留白。
-    pub sheet_top: f32,
-    /// 会话侧栏的宽度；只有一个会话时侧栏不出现。
+    /// 会话侧栏的宽度（含右侧细线）；只有一个会话时侧栏不出现。
     pub sidebar_width: f32,
     pub ui_text: f32,
     pub ui_small: f32,
@@ -37,8 +33,6 @@ pub struct Metrics {
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
     pub background: Rgb,
-    /// 侧栏和它上方标题栏的底色，比终端所在的纸面更深一层。
-    pub backdrop: Rgb,
     pub foreground: Rgb,
     /// 浮层（尺寸提示、回看位置、输入法组字）的底色。
     pub surface_raised: Rgb,
@@ -61,48 +55,45 @@ impl Theme {
         cx.global::<Theme>()
     }
 
-    /// 默认主题“藍染”：底色取自最深的靛染（褐色，かちいろ），文字是未漂白的
-    /// 纸白（生成り），光标是一枚朱印。其余颜色只表达状态，或来自终端输出。
+    /// 默认主题“藍染”：底色是带一点靛的墨色，文字是未漂白的纸白（生成り），
+    /// 光标是一线朱色。整个界面同一底色，只用细线分区。其余颜色只表达状态，或来自终端输出。
     pub fn aizome() -> Self {
         Self {
             mono_family: MONO_FAMILY,
             ui_family: UI_FAMILY,
             metrics: Metrics {
-                font_size: 13.0,
-                line_height: 20.0,
-                padding_x: 16.0,
-                padding_bottom: 12.0,
-                title_height: 40.0,
+                font_size: 12.0,
+                line_height: 17.0,
+                padding_x: 10.0,
+                padding_bottom: 6.0,
+                title_height: 28.0,
                 title_inset: if cfg!(target_os = "macos") {
-                    78.0
+                    66.0
                 } else {
                     12.0
                 },
-                sheet_radius: 10.0,
-                sheet_top: 8.0,
-                sidebar_width: 216.0,
-                ui_text: 12.5,
-                ui_small: 11.0,
+                sidebar_width: 176.0,
+                ui_text: 11.0,
+                ui_small: 10.0,
             },
             colors: Colors {
-                background: 0x161a30,
-                backdrop: 0x0f1224,
-                foreground: 0xe3ded1,
-                surface_raised: 0x222746,
-                border: 0x2a3054,
-                text_muted: 0x9297b6,
-                text_faint: 0x5b6187,
-                selection: 0x30407a,
+                background: 0x14161d,
+                foreground: 0xd8d5cc,
+                surface_raised: 0x1b1e27,
+                border: 0x262a35,
+                text_muted: 0x9094a3,
+                text_faint: 0x5d6172,
+                selection: 0x2b3854,
                 cursor: 0xf2603f,
-                cursor_text: 0x161a30,
+                cursor_text: 0x14161d,
                 accent: 0x7fb4f0,
                 success: 0x82cba0,
                 danger: 0xf2603f,
             },
             // 紅、若竹、山吹、露草、藤、浅葱，在靛底上调到相近的明度。
             ansi: [
-                0x262b4a, 0xef7180, 0x82cba0, 0xecc46c, 0x7fb4f0, 0xc0a5ea, 0x66c6cf, 0xcdc9bf,
-                0x5b6187, 0xf7939e, 0xa3dcb9, 0xf5d893, 0xa5cbf7, 0xd5c1f3, 0x92dbe2, 0xf6f2e7,
+                0x2a2e3a, 0xef7180, 0x82cba0, 0xecc46c, 0x7fb4f0, 0xc0a5ea, 0x66c6cf, 0xcdc9bf,
+                0x62677a, 0xf7939e, 0xa3dcb9, 0xf5d893, 0xa5cbf7, 0xd5c1f3, 0x92dbe2, 0xf6f2e7,
             ],
         }
     }
