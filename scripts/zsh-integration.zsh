@@ -40,6 +40,9 @@ function _kototerm_precmd() {
         builtin printf '\e]133;D;%d\a' "$command_status"
     fi
     _kototerm_command_running=0
+    # 程序被强制结束时来不及复原终端：在提示符前关掉鼠标事件和扩展键盘协议，
+    # 否则移动鼠标或按 Ctrl+C 会在命令行里留下乱码。
+    builtin printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[<65535u'
     _kototerm_report_cwd
     builtin printf '\e]133;A\a'
 }

@@ -6,6 +6,7 @@ mod chrome;
 mod grid;
 mod ime;
 mod keys;
+mod mouse;
 mod pane;
 mod theme;
 mod view;
@@ -50,7 +51,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Kototerm".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(13.0))),
+                    traffic_light_position: Some(point(px(9.0), px(7.0))),
                 }),
                 ..Default::default()
             },

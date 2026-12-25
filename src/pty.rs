@@ -95,6 +95,18 @@ pub fn capture_ls() -> anyhow::Result<Vec<u8>> {
     result
 }
 
+/// 从 Finder／Dock 启动时环境里没有 LANG，程序会按 ASCII 处理中文。macOS 只在
+/// `/etc/zprofile` 里为 zsh 补上 C.UTF-8；这里用同一个值覆盖 fish 等其他 shell。
+/// 用户在任何一处设置过字符集时都不改动。
+fn set_default_locale(command: &mut portable_pty::CommandBuilder) {
+    let configured = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| command.get_env(name).is_some_and(|value| !value.is_empty()));
+    if !configured {
+        command.env("LANG", "C.UTF-8");
+    }
+}
+
 /// shell 的起始目录。从 Finder／Dock 启动时进程目录是 `/`，此时改用家目录，
 /// 与系统终端的习惯一致；命令行启动仍保留调用者所在目录。
 pub fn launch_directory() -> std::path::PathBuf {
@@ -116,8 +128,31 @@ fn choose_launch_directory(
 
 #[cfg(test)]
 mod tests {
-    use super::choose_launch_directory;
+    use super::{choose_launch_directory, set_default_locale};
+    use portable_pty::CommandBuilder;
     use std::path::PathBuf;
+
+    #[test]
+    fn locale_falls_back_to_utf8_only_when_unset() {
+        let locale = |variables: &[(&str, &str)]| {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.env_clear();
+            for (name, value) in variables {
+                command.env(name, value);
+            }
+            set_default_locale(&mut command);
+            command
+                .get_env("LANG")
+                .map(|value| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(locale(&[]).as_deref(), Some("C.UTF-8"));
+        assert_eq!(locale(&[("LANG", "")]).as_deref(), Some("C.UTF-8"));
+        assert_eq!(
+            locale(&[("LANG", "ja_JP.UTF-8")]).as_deref(),
+            Some("ja_JP.UTF-8")
+        );
+        assert_eq!(locale(&[("LC_ALL", "zh_CN.UTF-8")]), None);
+    }
 
     #[test]
     fn root_launch_directory_falls_back_to_home() {
@@ -282,6 +317,7 @@ fn run_session(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Kototerm");
+    set_default_locale(&mut command);
     for (name, value) in environment {
         command.env(name, value);
     }

@@ -2,24 +2,38 @@
 //! 界面如何摆放多个会话由 `view` 决定。
 use crate::chrome::display_path;
 use crate::ime::Preedit;
+use crate::mouse::{MouseAction, mouse_bytes};
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event as TerminalEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{ClipboardType, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
-use gpui_kit::SharedString;
+use gpui_kit::{Modifiers, MouseButton, SharedString};
 use kototerm::pty::{Event, Input, Session};
 use kototerm::screen::GridSize;
 use kototerm::shell_observer::{ShellMark, ShellObserver, ShellState};
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
-// 光标位置查询等控制序列的回复必须回到同一个 PTY。
-pub struct Replies(Input);
+/// 网格解析过程中需要终端回应的事件。光标位置查询等控制序列的回复必须回到同一个 PTY；
+/// 程序要写入剪贴板的文字先存着，由窗口决定是否接受。读取剪贴板的请求一律不回应。
+pub struct Replies {
+    input: Input,
+    clipboard: Rc<RefCell<Option<String>>>,
+}
 impl EventListener for Replies {
     fn send_event(&self, event: TerminalEvent) {
-        if let TerminalEvent::PtyWrite(text) = event {
-            let _ = self.0.write(text.as_bytes());
+        match event {
+            TerminalEvent::PtyWrite(text) => {
+                let _ = self.input.write(text.as_bytes());
+            }
+            // macOS 没有“选中即复制”的第二剪贴板，只接受系统剪贴板；空内容不清空它。
+            TerminalEvent::ClipboardStore(ClipboardType::Clipboard, text) if !text.is_empty() => {
+                *self.clipboard.borrow_mut() = Some(text);
+            }
+            _ => {}
         }
     }
 }
@@ -56,11 +70,17 @@ pub struct Pane {
     /// 用户主动关闭的会话在 shell 结束后直接移除，不显示结束原因。
     pub closing: bool,
     pub selecting: bool,
+    /// 已经转给程序、还没松开的鼠标键；松开前的移动都归程序。
+    pub reported_button: Option<MouseButton>,
+    /// 最近一次转给程序的移动所在的格子，同一格内的移动不重复发送。
+    reported_cell: Option<(usize, usize)>,
     pub scroll_remainder: f32,
     /// 输入法正在组字的文字；上屏前不写入 PTY。
     pub preedit: Preedit,
     /// 在后台跑完了一条命令，用户还没切回来看过。
     unseen: bool,
+    /// 程序通过 OSC 52 要求写入剪贴板的文字，等窗口取走。
+    clipboard: Rc<RefCell<Option<String>>>,
     directory: PathBuf,
     /// 由控制接口打开的会话记下打开者的名字；只有这些会话接受来自接口的输入。
     pub agent: Option<String>,
@@ -84,9 +104,12 @@ impl Pane {
             lifecycle: Lifecycle::Starting,
             closing: false,
             selecting: false,
+            reported_button: None,
+            reported_cell: None,
             scroll_remainder: 0.0,
             preedit: Preedit::default(),
             unseen: false,
+            clipboard: Rc::default(),
             directory: directory.clone(),
             agent,
         };
@@ -96,7 +119,10 @@ impl Pane {
                 (pane, None)
             }
             Ok((session, events)) => {
-                let mut terminal = kototerm::screen::with_listener(Replies(session.input.clone()));
+                let mut terminal = kototerm::screen::with_listener(Replies {
+                    input: session.input.clone(),
+                    clipboard: pane.clipboard.clone(),
+                });
                 terminal.resize(size);
                 pane.terminal = Some(terminal);
                 pane.session = Some(session);
@@ -172,7 +198,7 @@ impl Pane {
                     self.unseen = true;
                 }
                 if let Some(terminal) = &mut self.terminal {
-                    self.processor.advance(terminal, &bytes);
+                    kototerm::screen::advance(&mut self.processor, terminal, &bytes);
                 }
             }
             Event::Exited(status) => {
@@ -218,6 +244,33 @@ impl Pane {
             return false;
         }
         true
+    }
+
+    /// 把一次鼠标事件转给请求了它的程序，并记住按着的键。
+    pub fn report_mouse(
+        &mut self,
+        action: MouseAction,
+        cell: (usize, usize),
+        modifiers: &Modifiers,
+    ) {
+        if matches!(action, MouseAction::Move(_)) && self.reported_cell == Some(cell) {
+            return;
+        }
+        self.reported_cell = Some(cell);
+        if let MouseAction::Press(button) = action {
+            self.reported_button = Some(button);
+            if let Some(terminal) = &mut self.terminal {
+                terminal.selection = None;
+            }
+        }
+        if let Some(bytes) = mouse_bytes(action, cell, modifiers, self.mode()) {
+            self.write(&bytes);
+        }
+    }
+
+    /// 取走程序要求写入剪贴板的文字。
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.borrow_mut().take()
     }
 
     pub fn resize(&mut self, size: GridSize) {

@@ -260,9 +260,10 @@ fn cursor_layout<T>(
     let requested = terminal.cursor_style().shape;
     let shape = match (focus, requested) {
         (_, TermCursorShape::Hidden) => return None,
+        // 细竖线失焦时只变淡；方块和下划线变成空心框。
+        (_, TermCursorShape::Beam) => CursorShape::Beam,
         (CursorFocus::Unfocused, _) | (_, TermCursorShape::HollowBlock) => CursorShape::Hollow,
         (CursorFocus::Focused, TermCursorShape::Block) => CursorShape::Block,
-        (CursorFocus::Focused, TermCursorShape::Beam) => CursorShape::Beam,
         (CursorFocus::Focused, TermCursorShape::Underline) => CursorShape::Underline,
     };
     let point = terminal.grid().cursor.point;
@@ -280,7 +281,11 @@ fn cursor_layout<T>(
             1
         },
         shape,
-        color: resolve(Color::Named(NamedColor::Cursor), terminal, theme),
+        color: if shape == CursorShape::Beam && focus == CursorFocus::Unfocused {
+            theme.colors.text_faint
+        } else {
+            resolve(Color::Named(NamedColor::Cursor), terminal, theme)
+        },
     })
 }
 
@@ -416,7 +421,7 @@ pub fn paint(
             }
             CursorShape::Beam => {
                 window.paint_quad(fill(
-                    Bounds::new(cell.origin, size(px(2.), cell.size.height)),
+                    Bounds::new(cell.origin, size(px(1.5), cell.size.height)),
                     color,
                 ));
             }
@@ -645,7 +650,7 @@ mod tests {
     #[test]
     fn block_cursor_inverts_only_its_own_cell() {
         let theme = Theme::aizome();
-        let terminal = term(10, 1, b"abc\x1b[2D");
+        let terminal = term(10, 1, b"\x1b[2 qabc\x1b[2D");
         let frame = layout(&terminal, &theme, Some(CursorFocus::Focused));
         let cursor = frame.cursor.unwrap();
         assert_eq!(
